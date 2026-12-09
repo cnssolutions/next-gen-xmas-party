@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import EventStage from "@/components/event/EventStage";
-import LiveJoinFeed from "@/components/projector/LiveJoinFeed";
 import { getEventSettings } from "@/lib/server-fns";
 import { getShowState } from "@/lib/show-fns";
 
@@ -36,7 +35,7 @@ function HomePage() {
       }
     };
     poll();
-    const id = window.setInterval(poll, 6000);
+    const id = window.setInterval(poll, 5000);
     return () => {
       alive = false;
       window.clearInterval(id);
@@ -45,16 +44,7 @@ function HomePage() {
 
   return (
     <main className="relative flex min-h-[100svh] w-full flex-col bg-[#07120e]">
-      <EventStage settings={settings} fill />
-      {live ? (
-        <LiveJoinFeed
-          participants={live.participants || 0}
-          recentJoins={live.recentJoins || []}
-          enabled={live.state?.welcomeMessages !== false}
-          accent={settings?.accent_color}
-          className="absolute bottom-12 right-5 z-20 flex flex-col items-end gap-2 md:bottom-10"
-        />
-      ) : null}
+      <EventStage settings={settings} fill presence={live?.presence || null} />
       <footer className="flex items-center justify-center gap-4 py-4 text-[10px] uppercase tracking-[0.28em] text-white/25 md:absolute md:inset-x-0 md:bottom-0 md:z-10 md:py-0 md:pb-3">
         <Link to="/join" className="transition hover:text-white/60">
           Join

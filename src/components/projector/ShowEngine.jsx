@@ -26,7 +26,7 @@ export default function ShowEngine({ bundle, settings, start }) {
   const [live, setLive] = useState(() => ({
     state: bundle.state,
     participants: 0,
-    ballots: 0,
+    presence: null,
     recentJoins: [],
     serverNow: Date.now(),
   }));
@@ -263,9 +263,9 @@ export default function ShowEngine({ bundle, settings, start }) {
 
   return (
     <div className="relative h-full w-full bg-black">
-      <EventStage settings={settings} variant="projector" />
+      <EventStage settings={settings} variant="projector" presence={live.presence || null} />
       <LiveJoinFeed
-        participants={live.participants || 0}
+        participants={live.presence?.active ?? live.participants ?? 0}
         recentJoins={live.recentJoins || []}
         enabled={state?.welcomeMessages !== false}
         accent={accent}

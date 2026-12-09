@@ -104,7 +104,7 @@ export default function EventSection({ draft, update, summary, onChanged }) {
                 {state?.joiningOpen ? "open" : "closed"}
               </span>
               {" · "}
-              {counts.joined} joined
+              {counts.active ?? 0} here now · {counts.joined} joined in total
             </p>
           </div>
         </div>
@@ -179,7 +179,8 @@ export default function EventSection({ draft, update, summary, onChanged }) {
           onChange={(value) => run("set_welcome_messages", value)}
         />
         <p className="text-xs text-white/35">
-          {counts.joined} guests joined · {counts.complete} ballots submitted
+          {counts.active ?? 0} guests here now · {counts.joined} joined in total ·{" "}
+          {counts.complete} ballots submitted
         </p>
       </SectionCard>
 

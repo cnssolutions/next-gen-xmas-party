@@ -49,7 +49,7 @@ export default function LiveJoinFeed({
           style={{ borderColor: `${accent}44` }}
         >
           <span className="h-1.5 w-1.5 rounded-full" style={{ background: accent }} />
-          {participants} {participants === 1 ? "guest" : "guests"} joined
+          {participants} {participants === 1 ? "guest" : "guests"} here
         </div>
       ) : null}
     </div>

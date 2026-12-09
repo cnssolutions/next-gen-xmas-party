@@ -16,6 +16,8 @@ export default function JoinForm({ joiningOpen, busy, error, onJoin, accent, fon
     );
   }
 
+  const tooShort = name.trim().length < 2;
+
   return (
     <div className="w-full" style={{ fontFamily: font, color }}>
       <h1 className="text-3xl font-semibold leading-tight">Join the party</h1>
@@ -27,7 +29,7 @@ export default function JoinForm({ joiningOpen, busy, error, onJoin, accent, fon
         onSubmit={(event) => {
           event.preventDefault();
           setTouched(true);
-          if (name.trim().length < 2) return;
+          if (tooShort || busy) return;
           onJoin(name.trim());
         }}
       >
@@ -39,17 +41,21 @@ export default function JoinForm({ joiningOpen, busy, error, onJoin, accent, fon
           autoComplete="given-name"
           className="w-full rounded-xl border border-white/15 bg-white/[0.06] px-4 py-3 text-base text-white outline-none placeholder:text-white/30 focus:border-[#c9a45f]/70"
         />
-        {touched && name.trim().length < 2 ? (
+        {touched && tooShort ? (
           <p className="text-xs text-amber-300">Please type at least two letters.</p>
         ) : null}
-        {error ? <p className="text-xs text-red-300">{error}</p> : null}
+        {error ? (
+          <p className="text-xs" style={{ color: "#f0a5a5" }}>
+            {error}
+          </p>
+        ) : null}
         <button
           type="submit"
           disabled={busy}
           className="w-full rounded-full px-5 py-3 text-sm font-semibold transition disabled:opacity-50"
           style={{ background: accent, color: "#12241b" }}
         >
-          {busy ? "Joining…" : "Join the party"}
+          {busy ? "Joining…" : error ? "Retry" : "Join the party"}
         </button>
       </form>
     </div>

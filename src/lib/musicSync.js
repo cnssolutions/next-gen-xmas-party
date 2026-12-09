@@ -148,6 +148,7 @@ let tracks = [];
 let schedule = null;
 let volume = 0.35;
 let muted = false;
+let localMuted = false;
 let playing = false;
 let blocked = false;
 let activeIndex = -1;
@@ -169,6 +170,7 @@ function snapshot() {
     playing,
     blocked,
     muted,
+    localMuted,
     index: activeIndex,
     title: tracks[activeIndex]?.title || "",
     total: tracks.length,
@@ -193,7 +195,14 @@ export function getState() {
 }
 
 function level() {
-  return muted ? 0 : Math.max(0, Math.min(1, volume));
+  return muted || localMuted ? 0 : Math.max(0, Math.min(1, volume));
+}
+
+/** This device's own mute, separate from the host's room-wide mute. */
+export function setLocalMuted(value) {
+  localMuted = !!value;
+  if (el) el.volume = level();
+  emit();
 }
 
 function ensureNode() {

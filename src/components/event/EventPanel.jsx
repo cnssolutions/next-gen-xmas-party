@@ -1,3 +1,4 @@
+import GuestPresence from "@/components/event/GuestPresence";
 import QrBlock from "@/components/event/QrBlock";
 import { fontStack, guestLink, isUsableGuestUrl } from "@/lib/eventSettings";
 
@@ -25,7 +26,7 @@ function ArrowRight() {
  * Sizes are container-relative, so the same component is correct on a phone,
  * in an admin preview, and on a 16:9 projector.
  */
-export default function EventPanel({ settings, mode = "wide", projector = false }) {
+export default function EventPanel({ settings, mode = "wide", projector = false, presence = null }) {
   const s = settings;
   const narrow = mode === "narrow";
   const reference = narrow ? 342 : Math.max(160, s.panel_width * 12.8 - 2 * s.panel_padding);
@@ -106,16 +107,39 @@ export default function EventPanel({ settings, mode = "wide", projector = false 
         </span>
       ) : null}
 
-      {s.show_qr ? (
-        <QrBlock
-          url={href}
-          ready={ready}
-          size={u(s.qr_size)}
-          caption={s.qr_caption}
-          showCaption={s.show_qr_caption}
-          accent={s.accent_color}
-          labelSize={u(s.text_size * 0.22)}
-        />
+      {s.show_qr || presence ? (
+        <div
+          className="flex flex-wrap items-center"
+          style={{
+            gap: u(s.text_size * 0.34),
+            justifyContent: centered ? "center" : "flex-start",
+          }}
+        >
+          {s.show_qr ? (
+            <QrBlock
+              url={href}
+              ready={ready}
+              size={u(s.qr_size)}
+              caption={s.qr_caption}
+              showCaption={s.show_qr_caption}
+              accent={s.accent_color}
+              labelSize={u(s.text_size * 0.22)}
+            />
+          ) : null}
+          {presence ? (
+            <GuestPresence
+              count={presence.active || 0}
+              names={(presence.recent || []).map((join) => join.name)}
+              accent={s.accent_color}
+              color={s.text_color}
+              font={fontStack(s.font_family)}
+              bigSize={u(s.text_size * 1.4)}
+              labelSize={u(s.text_size * 0.24)}
+              nameSize={u(s.text_size * 0.42)}
+              align={centered ? "center" : "left"}
+            />
+          ) : null}
+        </div>
       ) : null}
 
       {showJoin ? (

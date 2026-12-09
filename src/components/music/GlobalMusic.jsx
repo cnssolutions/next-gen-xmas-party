@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
-import { Volume2 } from "lucide-react";
+import { Volume2, VolumeX } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 import { normalizeSettings } from "@/lib/eventSettings";
 import { getServerTime } from "@/lib/server-fns";
@@ -10,8 +10,8 @@ import * as music from "@/lib/musicSync";
 /**
  * The app's only music player. It lives above every page, so the welcome page,
  * the join screen, the projector and the admin all hear the same synced loop.
- * Browsers block audio until someone touches the page, so a small prompt
- * appears only while playback is still waiting for that first tap.
+ * The sound button sits above every overlay, so anyone can mute or unmute at
+ * any moment, including mid-show on a phone.
  */
 export default function GlobalMusic() {
   const [settings, setSettings] = useState(null);
@@ -31,25 +31,34 @@ export default function GlobalMusic() {
   }, [serverTime]);
 
   // The host's mute button silences every screen without stopping the track.
+  // A live subscription carries it, so nothing polls for it.
   useEffect(() => {
     let alive = true;
-    const sync = async () => {
-      try {
-        const result = await loadShow();
+    let unsubscribe = () => {};
+
+    loadShow()
+      .then((result) => {
         if (!alive || !result) return;
         if (Number.isFinite(result.serverNow)) {
           music.setClockOffset(result.serverNow - Date.now());
         }
         music.setMuted(!!result.state?.musicMuted);
-      } catch {
-        // the next poll retries
-      }
-    };
-    sync();
-    const id = window.setInterval(sync, 8000);
+      })
+      .catch(() => {});
+
+    try {
+      unsubscribe = base44.entities.ShowState.subscribe((event) => {
+        if (!event?.data || event.type === "delete") return;
+        if (event.data.key !== "live") return;
+        music.setMuted(!!event.data.music_muted);
+      });
+    } catch {
+      // the initial read still applies the host's mute
+    }
+
     return () => {
       alive = false;
-      window.clearInterval(id);
+      unsubscribe();
     };
   }, [loadShow]);
 
@@ -115,15 +124,32 @@ export default function GlobalMusic() {
     return () => document.removeEventListener("visibilitychange", resync);
   }, []);
 
-  if (!state.blocked || !state.total) return null;
+  if (!state.total) return null;
+
+  const silent = state.localMuted || state.muted;
+  const label = state.blocked
+    ? "Tap for music"
+    : state.localMuted
+      ? "Unmute sound"
+      : state.muted
+        ? "Muted by host"
+        : "Mute sound";
 
   return (
     <button
       type="button"
-      onClick={() => music.play()}
-      className="fixed bottom-4 right-4 z-[70] flex items-center gap-2 rounded-full border border-[#c9a45f]/70 bg-black/80 px-4 py-2.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#f3dfae] shadow-[0_10px_40px_rgba(0,0,0,0.6)] backdrop-blur transition hover:bg-black/90"
+      aria-label={label}
+      onClick={() => {
+        if (state.blocked) {
+          music.play();
+          return;
+        }
+        music.setLocalMuted(!state.localMuted);
+      }}
+      className="fixed bottom-4 right-4 z-[90] flex items-center gap-2 rounded-full border border-[#c9a45f]/70 bg-black/80 px-3.5 py-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-[#f3dfae] shadow-[0_10px_40px_rgba(0,0,0,0.6)] backdrop-blur transition hover:bg-black/90"
     >
-      <Volume2 size={14} /> Tap for music
+      {silent ? <VolumeX size={15} /> : <Volume2 size={15} />}
+      {label}
     </button>
   );
 }

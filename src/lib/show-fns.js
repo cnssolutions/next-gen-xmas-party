@@ -97,6 +97,88 @@ async function findBallot(base44, browserKey) {
   return list[0] || null;
 }
 
+/* --------------------------------------------------------------- presence */
+
+/** A device stays counted for this long after its last heartbeat. */
+const ACTIVE_MS = 75000;
+/** Every screen's poll lands on this cache, so 50 phones cost one read. */
+const PUBLIC_TTL = 4000;
+let publicCache = { at: 0, value: null };
+let stateCache = { at: 0, value: null };
+let lineupCache = { at: 0, value: null };
+
+function forgetCaches() {
+  publicCache = { at: 0, value: null };
+  stateCache = { at: 0, value: null };
+  lineupCache = { at: 0, value: null };
+}
+
+async function readStateCached(base44) {
+  if (stateCache.value && Date.now() - stateCache.at < 2000) return stateCache.value;
+  const record = await readState(base44);
+  stateCache = { at: Date.now(), value: record };
+  return record;
+}
+
+async function readLineup(base44) {
+  if (lineupCache.value && Date.now() - lineupCache.at < 15000) return lineupCache.value;
+  const lineup = showLineup(await readAwards(base44));
+  lineupCache = { at: Date.now(), value: lineup };
+  return lineup;
+}
+
+const seenMs = (row) => {
+  const value = Date.parse(row.last_seen || row.joined_at || "");
+  return Number.isFinite(value) ? value : 0;
+};
+
+/** Active devices and the names worth welcoming, from one read of the table. */
+function readPresence(list) {
+  const cutoff = Date.now() - ACTIVE_MS;
+  const byDevice = new Map();
+  for (const row of list) {
+    const key = row.browser_key || row.id;
+    const held = byDevice.get(key);
+    if (!held || seenMs(row) > seenMs(held)) byDevice.set(key, row);
+  }
+  const devices = [...byDevice.values()];
+  const active = devices.filter((row) => seenMs(row) >= cutoff);
+  const recent = devices
+    .filter((row) => seenMs(row) >= cutoff - 180000)
+    .sort((a, b) => seenMs(b) - seenMs(a))
+    .slice(0, 4)
+    .map((row) => ({
+      id: row.id,
+      name: row.display_name || "A guest",
+      at: row.joined_at || "",
+    }));
+  return { active: active.length, total: devices.length, recent };
+}
+
+/**
+ * Heartbeats are batched: one write covers every device that beat since the
+ * last flush, so a room full of phones cannot flood the table.
+ */
+const beatKeys = new Set();
+let beatFlushAt = 0;
+
+async function flushBeats(base44, force = false) {
+  if (!beatKeys.size) return;
+  const now = Date.now();
+  if (!force && now - beatFlushAt < 4000) return;
+  beatFlushAt = now;
+  const keys = [...beatKeys].slice(0, 400);
+  keys.forEach((key) => beatKeys.delete(key));
+  try {
+    await base44.entities.Participant.updateMany(
+      { namespace: "live", browser_key: { $in: keys } },
+      { $set: { last_seen: new Date().toISOString() } },
+    );
+  } catch {
+    keys.forEach((key) => beatKeys.add(key));
+  }
+}
+
 const publicAward = (award) => ({
   uid: award.uid,
   question: award.question,
@@ -126,35 +208,80 @@ export const getCeremonyBundle = createServerFn({ method: "GET" }).handler(async
   };
 });
 
-/** The light poll every screen runs: show state plus the two live counters. */
+/**
+ * The light poll every screen runs: show state plus who is in the room right
+ * now. One cached read serves every screen, and the clock is always fresh so
+ * the music stays in sync.
+ */
 export const getShowState = createServerFn({ method: "GET" }).handler(async ({ context }) => {
+  const cached = publicCache.value;
+  if (cached && Date.now() - publicCache.at < PUBLIC_TTL) {
+    return { ...cached, serverNow: Date.now() };
+  }
+
   const base44 = context.getBase44().asServiceRole;
-  const state = await readState(base44);
-  const pub = toPublicState(state);
-
-  const [participants, complete, recent] = await Promise.all([
-    base44.entities.Participant.count(LIVE_QUERY),
-    base44.entities.Ballot.count({ ...LIVE_QUERY, status: "submitted" }),
-    pub.welcomeMessages
-      ? base44.entities.Participant.filter(LIVE_QUERY, { sort: "-joined_at", limit: 4 })
-      : Promise.resolve([]),
+  const [state, people] = await Promise.all([
+    readStateCached(base44),
+    listAll(base44, "Participant", LIVE_QUERY, 500),
   ]);
+  const pub = toPublicState(state);
+  const presence = readPresence(people);
 
-  return {
+  const value = {
     state: pub,
-    participants: participants || 0,
-    ballots: complete || 0,
-    recentJoins: rows(recent).map((row) => ({
-      id: row.id,
-      name: row.display_name || "A guest",
-      at: row.joined_at || "",
-    })),
-    serverNow: Date.now(),
+    presence: pub.welcomeMessages ? presence : { ...presence, recent: [] },
+    participants: presence.active,
+    recentJoins: pub.welcomeMessages ? presence.recent : [],
   };
+  publicCache = { at: Date.now(), value };
+  return { ...value, serverNow: Date.now() };
 });
 
 /* ---------------------------------------------------------------- guest side */
 
+/** Everything one guest phone needs to draw its current screen. */
+async function buildGuestContext(base44, browserKey) {
+  const state = await readStateCached(base44);
+  const pub = toPublicState(state);
+  const participant = await findParticipant(base44, browserKey);
+  const ballot = participant ? await findBallot(base44, browserKey) : null;
+  const picks = new Map((ballot?.picks || []).map((pick) => [pick.award_id, pick.nominee_id]));
+
+  let currentAward = null;
+  let awards = [];
+  if (participant && pub.votingStatus === "open") {
+    const lineup = await readLineup(base44);
+    if (pub.votingMode === "live") {
+      if (pub.phase === "question") {
+        const award = lineup.find((item) => item.uid === pub.currentAwardUid) || lineup[pub.index];
+        currentAward = award ? publicAward(award) : null;
+      }
+    } else {
+      awards = lineup.map(publicAward);
+    }
+  }
+
+  return {
+    joined: !!participant,
+    name: participant?.display_name || "",
+    joiningOpen: pub.joiningOpen,
+    votingStatus: pub.votingStatus,
+    votingMode: pub.votingMode,
+    phase: pub.phase,
+    welcomeMessages: pub.welcomeMessages,
+    currentAward,
+    myPick: currentAward ? picks.get(currentAward.uid) || "" : "",
+    awards,
+    myPicks: Object.fromEntries(picks),
+    ballotStatus: ballot?.status || "none",
+  };
+}
+
+/**
+ * One join per device. Tapping twice, refreshing or reconnecting only refreshes
+ * the name and the heartbeat, and the reply already carries the next screen so
+ * a guest never sees an error after a join that worked.
+ */
 export const joinEvent = createServerFn({ method: "POST" })
   .validator(
     z.object({
@@ -164,16 +291,29 @@ export const joinEvent = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     const base44 = context.getBase44().asServiceRole;
-    const pub = toPublicState(await readState(base44));
-    const existing = await findParticipant(base44, data.browser_key);
+    const pub = toPublicState(await readStateCached(base44));
+    const found = await listAll(
+      base44,
+      "Participant",
+      { ...LIVE_QUERY, browser_key: data.browser_key },
+      5,
+    );
     const now = new Date().toISOString();
 
-    if (existing) {
-      await base44.entities.Participant.update(existing.id, {
+    if (found.length) {
+      const [keep, ...duplicates] = found;
+      if (duplicates.length) {
+        await Promise.all(duplicates.map((row) => base44.entities.Participant.delete(row.id)));
+      }
+      await base44.entities.Participant.update(keep.id, {
         display_name: data.display_name,
         last_seen: now,
       });
-      return { ok: true, name: data.display_name, returning: true };
+      return {
+        ok: true,
+        returning: true,
+        context: await buildGuestContext(base44, data.browser_key),
+      };
     }
 
     if (!pub.joiningOpen) return { ok: false, reason: "closed" };
@@ -185,46 +325,28 @@ export const joinEvent = createServerFn({ method: "POST" })
       joined_at: now,
       last_seen: now,
     });
-    return { ok: true, name: data.display_name, joined: true };
+    publicCache = { at: 0, value: null };
+    return { ok: true, joined: true, context: await buildGuestContext(base44, data.browser_key) };
   });
 
+/** The guest's screen state. Called on changes and as a slow safety net. */
 export const getGuestContext = createServerFn({ method: "GET" })
   .validator(z.object({ browser_key: z.string().max(80) }))
   .handler(async ({ data, context }) => {
     const base44 = context.getBase44().asServiceRole;
-    const state = await readState(base44);
-    const pub = toPublicState(state);
-    const participant = await findParticipant(base44, data.browser_key);
-    const ballot = participant ? await findBallot(base44, data.browser_key) : null;
-    const picks = new Map((ballot?.picks || []).map((pick) => [pick.award_id, pick.nominee_id]));
+    const result = await buildGuestContext(base44, data.browser_key);
+    if (result.joined && data.browser_key) beatKeys.add(data.browser_key);
+    await flushBeats(base44);
+    return result;
+  });
 
-    let currentAward = null;
-    let awards = [];
-    if (participant && pub.votingStatus === "open") {
-      const lineup = showLineup(await readAwards(base44));
-      if (pub.votingMode === "live") {
-        if (pub.phase === "question") {
-          const award = lineup.find((item) => item.uid === pub.currentAwardUid) || lineup[pub.index];
-          currentAward = award ? publicAward(award) : null;
-        }
-      } else {
-        awards = lineup.map(publicAward);
-      }
-    }
-
-    return {
-      joined: !!participant,
-      name: participant?.display_name || "",
-      joiningOpen: pub.joiningOpen,
-      votingStatus: pub.votingStatus,
-      votingMode: pub.votingMode,
-      phase: pub.phase,
-      currentAward,
-      myPick: currentAward ? picks.get(currentAward.uid) || "" : "",
-      awards,
-      myPicks: Object.fromEntries(picks),
-      ballotStatus: ballot?.status || "none",
-    };
+/** A heartbeat that never reads the table: the flush is shared by the room. */
+export const presenceBeat = createServerFn({ method: "POST" })
+  .validator(z.object({ browser_key: z.string().min(6).max(80) }))
+  .handler(async ({ data, context }) => {
+    beatKeys.add(data.browser_key);
+    await flushBeats(context.getBase44().asServiceRole);
+    return { ok: true };
   });
 
 export const submitBallot = createServerFn({ method: "POST" })
@@ -339,7 +461,7 @@ export const getHostSummary = createServerFn({ method: "GET" })
     assertAdmin(context);
     const base44 = context.getBase44().asServiceRole;
     const [state, participants, ballots, awards, results] = await Promise.all([
-      readState(base44),
+      readStateCached(base44),
       listAll(base44, "Participant", LIVE_QUERY, 400),
       listAll(base44, "Ballot", LIVE_QUERY, 3000),
       readAwards(base44),
@@ -349,12 +471,16 @@ export const getHostSummary = createServerFn({ method: "GET" })
     const lineup = showLineup(awards);
     const currentUid = pub.currentAwardUid || lineup[pub.index]?.uid || "";
     const byKey = new Map(ballots.map((ballot) => [ballot.browser_key, ballot]));
+    const presence = readPresence(participants);
+    const cutoff = Date.now() - ACTIVE_MS;
 
     return {
       state: pub,
       serverNow: Date.now(),
+      presence,
       counts: {
-        joined: participants.length,
+        active: presence.active,
+        joined: presence.total,
         complete: ballots.filter((ballot) => ballot.status === "submitted").length,
         current: ballots.filter((ballot) =>
           (ballot.picks || []).some((pick) => pick.award_id === currentUid),
@@ -362,11 +488,12 @@ export const getHostSummary = createServerFn({ method: "GET" })
       },
       participants: participants
         .slice()
-        .sort((a, b) => String(b.joined_at || "").localeCompare(String(a.joined_at || "")))
+        .sort((a, b) => seenMs(b) - seenMs(a))
         .map((person) => ({
           id: person.id,
           name: person.display_name || "Guest",
           joinedAt: person.joined_at || "",
+          active: seenMs(person) >= cutoff,
           status: byKey.get(person.browser_key)?.status || "not_started",
         })),
       lineup: lineup.map((award) => ({
@@ -584,6 +711,7 @@ export const hostAction = createServerFn({ method: "POST" })
     }
 
     const updated = await base44.entities.ShowState.update(state.id, { ...patch, key: STATE_KEY });
+    forgetCaches();
     return { ok: true, message, state: toPublicState(updated) };
   });
 
@@ -733,6 +861,7 @@ export const saveAwards = createServerFn({ method: "POST" })
     const saved = await Promise.all(jobs);
     const removed = existing.filter((record) => !keep.has(record.uid));
     await Promise.all(removed.map((record) => base44.entities.Award.delete(record.id)));
+    forgetCaches();
 
     return { awards: sortAwards(saved) };
   });

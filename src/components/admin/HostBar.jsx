@@ -31,7 +31,7 @@ export default function HostBar({ summary }) {
           Joining {state?.joiningOpen === false ? "closed" : "open"}
         </span>
         <span className="mr-2 text-[11px] text-white/35">
-          {counts.joined} guests · {counts.complete} ballots ·{" "}
+          {counts.active ?? 0} here · {counts.joined} joined · {counts.complete} ballots ·{" "}
           {state?.votingMode === "pre" ? "pre-voting" : "live voting"}
         </span>
 

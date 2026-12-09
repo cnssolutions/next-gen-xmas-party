@@ -1,0 +1,160 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useServerFn } from "@tanstack/react-start";
+import { base44 } from "@/api/base44Client";
+import { closeTab, deviceKey, openTab, sendLeave } from "@/lib/presence";
+import { getGuestContext, joinEvent, presenceBeat } from "@/lib/show-fns";
+
+/** How often a device says "still here". Jittered per device, so no bursts. */
+const BEAT_MS = 18000;
+/** A full refresh this often, on top of the live subscription. */
+const SAFETY_MS = 240000;
+
+/**
+ * The guest connection. One live subscription carries show changes, a cheap
+ * heartbeat keeps presence fresh, and a full sync only runs when something
+ * actually changed. Failures back off instead of hammering the server, and the
+ * last good screen stays on display while it recovers.
+ */
+export default function useGuestSession() {
+  const syncFn = useServerFn(getGuestContext);
+  const beatFn = useServerFn(presenceBeat);
+  const joinFn = useServerFn(joinEvent);
+
+  const [context, setContext] = useState(null);
+  const [status, setStatus] = useState("connecting");
+  const [joinError, setJoinError] = useState("");
+  const [joining, setJoining] = useState(false);
+
+  const keyRef = useRef("");
+  const joinedRef = useRef(false);
+  const failsRef = useRef(0);
+  const lastSyncRef = useRef(0);
+  const aliveRef = useRef(true);
+  const syncTimer = useRef(null);
+  const syncRef = useRef(() => Promise.resolve());
+
+  const sync = useCallback(async () => {
+    const key = keyRef.current;
+    if (!key) return;
+    try {
+      const result = await syncFn({ data: { browser_key: key } });
+      if (!aliveRef.current) return;
+      failsRef.current = 0;
+      lastSyncRef.current = Date.now();
+      joinedRef.current = !!result.joined;
+      setContext(result);
+      setStatus("connected");
+    } catch {
+      if (!aliveRef.current) return;
+      failsRef.current += 1;
+      setStatus(failsRef.current > 2 ? "offline" : "reconnecting");
+    }
+  }, [syncFn]);
+
+  syncRef.current = sync;
+
+  /** Coalesces bursts, and spreads the room out with a little jitter. */
+  const syncSoon = useCallback((delay) => {
+    if (syncTimer.current) window.clearTimeout(syncTimer.current);
+    syncTimer.current = window.setTimeout(() => {
+      syncTimer.current = null;
+      syncRef.current();
+    }, delay);
+  }, []);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    const key = deviceKey();
+    keyRef.current = key;
+    const tabId = openTab();
+    syncRef.current();
+
+    const onHide = () => {
+      if (closeTab(tabId) === 0) sendLeave(key);
+    };
+    window.addEventListener("pagehide", onHide);
+
+    let unsubscribe = () => {};
+    try {
+      unsubscribe = base44.entities.ShowState.subscribe((event) => {
+        if (!event?.data || event.type === "delete") return;
+        if (event.data.key !== "live") return;
+        syncSoon(1200 + Math.random() * 1400);
+      });
+    } catch {
+      // the heartbeat's safety refresh still covers it
+    }
+
+    const beat = window.setInterval(() => {
+      if (!keyRef.current) return;
+      if (joinedRef.current) {
+        beatFn({ data: { browser_key: keyRef.current } }).catch(() => {});
+      }
+      if (Date.now() - lastSyncRef.current > SAFETY_MS) syncRef.current();
+    }, BEAT_MS + Math.random() * 5000);
+
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      if (Date.now() - lastSyncRef.current > 15000) syncSoon(300);
+    };
+    document.addEventListener("visibilitychange", onVisible);
+
+    return () => {
+      aliveRef.current = false;
+      window.removeEventListener("pagehide", onHide);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.clearInterval(beat);
+      if (syncTimer.current) window.clearTimeout(syncTimer.current);
+      unsubscribe();
+    };
+  }, [beatFn, syncSoon]);
+
+  const join = useCallback(
+    async (name) => {
+      const key = keyRef.current;
+      if (!key) return false;
+      setJoining(true);
+      setJoinError("");
+      try {
+        const result = await joinFn({ data: { browser_key: key, display_name: name } });
+        if (!result?.ok) {
+          setJoinError(
+            result?.reason === "closed"
+              ? "The host has closed new guests for now."
+              : "We could not add you yet. Tap Retry.",
+          );
+          setStatus("connected");
+          return false;
+        }
+        joinedRef.current = true;
+        if (result.context) {
+          setContext(result.context);
+          lastSyncRef.current = Date.now();
+        } else {
+          syncRef.current();
+        }
+        failsRef.current = 0;
+        setStatus("connected");
+        return true;
+      } catch {
+        setJoinError("We could not reach the party. Check your signal, then tap Retry.");
+        setStatus("offline");
+        return false;
+      } finally {
+        setJoining(false);
+      }
+    },
+    [joinFn],
+  );
+
+  return {
+    context,
+    key: keyRef.current,
+    status,
+    join,
+    joining,
+    joinError,
+    refresh: sync,
+    updateContext: setContext,
+  };
+}

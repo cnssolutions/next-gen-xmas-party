@@ -95,7 +95,7 @@ function AdminWorkspace() {
       loadSummary()
         .then(setSummary)
         .catch(() => {});
-    }, 5000);
+    }, 6000);
     return () => window.clearInterval(id);
   }, [loadSummary]);
 

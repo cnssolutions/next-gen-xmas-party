@@ -40,7 +40,7 @@ export default function HostConsole() {
   useEffect(() => {
     refresh();
     settingsFn().then((result) => setSettings(result.settings)).catch(() => {});
-    const poll = window.setInterval(refresh, 2000);
+    const poll = window.setInterval(refresh, 3000);
     const tick = window.setInterval(() => setNow(Date.now()), 500);
     return () => {
       window.clearInterval(poll);
@@ -134,12 +134,16 @@ export default function HostConsole() {
             value={state?.votingStatus === "open" ? "Open" : state?.votingStatus === "closed" ? "Closed" : "Not open"}
             good={state?.votingStatus === "open"}
           />
-          <Chip label="Guests joined" value={String(counts.joined)} />
+          <Chip
+            label="Guests here now"
+            value={String(counts.active ?? 0)}
+            good={(counts.active ?? 0) > 0}
+          />
           <Chip
             label={state?.votingMode === "pre" ? "Ballots in" : "Votes this question"}
             value={String(state?.votingMode === "pre" ? counts.complete : counts.current)}
           />
-          <Chip label="Mode" value={state?.votingMode === "pre" ? "Pre-voting" : "Live voting"} />
+          <Chip label="Joined in total" value={String(counts.joined)} />
           <Chip
             label="Music"
             value={state?.musicMuted ? "Muted" : "Playing"}
@@ -277,7 +281,7 @@ export default function HostConsole() {
         <section className="mt-4 rounded-2xl border border-white/10 bg-white/[0.03] p-4">
           <div className="flex items-center justify-between">
             <p className="text-[10px] uppercase tracking-[0.2em] text-white/40">
-              Guests ({counts.joined})
+              Guests here now ({counts.active ?? 0}) · {counts.joined} joined
             </p>
             <p className="text-[10px] uppercase tracking-[0.14em] text-white/30">
               Names only, never votes
@@ -290,7 +294,13 @@ export default function HostConsole() {
                   key={person.id}
                   className="flex items-center justify-between rounded-lg border border-white/8 bg-white/[0.02] px-3 py-2 text-sm"
                 >
-                  <span className="truncate">{person.name}</span>
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{ background: person.active ? "#6ee7b7" : "rgba(255,255,255,0.25)" }}
+                    />
+                    <span className="truncate">{person.name}</span>
+                  </span>
                   <span className="text-[10px] uppercase tracking-[0.14em] text-white/40">
                     {person.status === "submitted"
                       ? "Submitted"
