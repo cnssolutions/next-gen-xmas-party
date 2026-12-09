@@ -12,6 +12,8 @@ const SYNC_EPOCH = Date.UTC(2026, 0, 1, 0, 0, 0);
 const TICK_MS = 900;
 const DRIFT_LIMIT = 0.8;
 const FALLBACK_SECONDS = 180;
+/** A song shorter than this is a bad reading of a partially loaded file. */
+const MIN_PLAUSIBLE = 3;
 
 const durations = new Map();
 
@@ -24,38 +26,74 @@ export function musicTracks(settings) {
       id: track.id || `track-${i}`,
       title: (track.title || "").trim() || `Track ${i + 1}`,
       url: track.url.trim(),
+      duration: Number(track.duration) > MIN_PLAUSIBLE ? Number(track.duration) : 0,
     }));
   if (cleaned.length) return cleaned;
   const legacy = (settings?.bgm_url || "").trim();
   return legacy ? [{ id: "legacy", title: "Show music", url: legacy }] : [];
 }
 
+/**
+ * A song's length, read from the file. A partial read reports a tiny number at
+ * first, so the value is watched until it stops changing before it is trusted.
+ */
 function probeDuration(url) {
   if (durations.has(url)) return Promise.resolve(durations.get(url));
   return new Promise((resolve) => {
     const audio = new Audio();
+    let best = 0;
     let settled = false;
-    const finish = (value) => {
+    let quiet = null;
+    let cap = null;
+
+    const finish = () => {
       if (settled) return;
       settled = true;
+      clearTimeout(quiet);
+      clearTimeout(cap);
       audio.onloadedmetadata = null;
+      audio.ondurationchange = null;
+      audio.oncanplaythrough = null;
       audio.onerror = null;
+      try {
+        audio.pause();
+        audio.removeAttribute("src");
+      } catch {
+        // nothing to release
+      }
+      const value = best > MIN_PLAUSIBLE ? best : FALLBACK_SECONDS;
       durations.set(url, value);
       resolve(value);
     };
-    audio.preload = "metadata";
-    audio.onloadedmetadata = () => {
+
+    const note = () => {
       const seconds = audio.duration;
-      finish(Number.isFinite(seconds) && seconds > 1 ? seconds : FALLBACK_SECONDS);
+      if (Number.isFinite(seconds) && seconds > best) best = seconds;
+      clearTimeout(quiet);
+      quiet = setTimeout(finish, 900);
     };
-    audio.onerror = () => finish(FALLBACK_SECONDS);
-    window.setTimeout(() => finish(FALLBACK_SECONDS), 8000);
+
+    audio.preload = "auto";
+    audio.onloadedmetadata = note;
+    audio.ondurationchange = note;
+    audio.oncanplaythrough = note;
+    audio.onerror = finish;
+    cap = setTimeout(finish, 8000);
     audio.src = url;
   });
 }
 
+/** Lengths for a playlist: saved ones are trusted, the rest are read once. */
+export function measureDurations(list) {
+  return Promise.all(
+    list.map((track) =>
+      track.duration > MIN_PLAUSIBLE ? Promise.resolve(track.duration) : probeDuration(track.url),
+    ),
+  );
+}
+
 function measure(list) {
-  return Promise.all(list.map((track) => probeDuration(track.url)));
+  return measureDurations(list);
 }
 
 function seedOf(list) {
@@ -162,6 +200,8 @@ function ensureNode() {
   el = new Audio();
   el.preload = "auto";
   el.addEventListener("error", () => {
+    // Only a real media failure skips ahead; a stray event must not.
+    if (!el.error) return;
     if (activeIndex >= 0) failed.add(activeIndex);
     activeIndex = -1;
     if (!tracks.length || failed.size >= tracks.length) {
@@ -235,7 +275,9 @@ function tick(force) {
 
 export async function configure(next, shuffle) {
   const list = Array.isArray(next) ? next : [];
-  const key = `${list.map((track) => track.url).join("|")}${shuffle ? "|shuffle" : ""}`;
+  const key = `${list.map((track) => `${track.url}:${track.duration || 0}`).join("|")}${
+    shuffle ? "|shuffle" : ""
+  }`;
   if (key === configKey) return;
   configKey = key;
   tracks = list;

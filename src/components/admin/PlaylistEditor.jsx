@@ -35,6 +35,24 @@ export default function PlaylistEditor({ draft, update }) {
   // Any edit writes the whole list, so a legacy single track becomes a track.
   const savePlaylist = (next) => update({ playlist: next, bgm_url: "" });
 
+  // Each track's real length is measured once and saved with it, so the
+  // projector and every phone agree on the exact second of the loop.
+  const measured = useRef(false);
+  useEffect(() => {
+    if (measured.current) return;
+    const missing = playlist.filter((track) => !(Number(track.duration) > 3));
+    if (!missing.length) return;
+    measured.current = true;
+    music.measureDurations(missing).then((lengths) => {
+      const lengthsById = new Map(missing.map((track, i) => [track.id, lengths[i]]));
+      update({
+        playlist: playlist.map((track) =>
+          lengthsById.has(track.id) ? { ...track, duration: lengthsById.get(track.id) } : track,
+        ),
+      });
+    });
+  }, [playlist, update]);
+
   const upload = async (files) => {
     if (!files.length) return;
     setBusy(true);
@@ -48,6 +66,10 @@ export default function PlaylistEditor({ draft, update }) {
           url: uploaded.file_url,
         });
       }
+      const lengths = await music.measureDurations(added);
+      added.forEach((track, index) => {
+        track.duration = lengths[index];
+      });
       savePlaylist([...playlist, ...added]);
       toast.success(added.length > 1 ? `${added.length} tracks added.` : "Track added.");
     } catch {

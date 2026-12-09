@@ -158,6 +158,10 @@
           },
           "url": {
             "type": "string"
+          },
+          "duration": {
+            "type": "number",
+            "description": "Length in seconds, so every screen plays the same second of the loop"
           }
         }
       }

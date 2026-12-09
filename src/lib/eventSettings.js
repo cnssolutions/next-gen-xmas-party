@@ -93,6 +93,7 @@ function normalizePlaylist(raw) {
       id: typeof track.id === "string" && track.id ? track.id : `track-${index}`,
       title: typeof track.title === "string" ? track.title.slice(0, 120) : "",
       url: track.url.trim().slice(0, 1200),
+      duration: Number(track.duration) > 0 ? Number(track.duration) : 0,
     }));
 }
 

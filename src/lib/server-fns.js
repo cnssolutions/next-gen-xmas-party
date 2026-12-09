@@ -107,6 +107,7 @@ const settingsSchema = z.object({
         id: z.string().max(80),
         title: z.string().max(120),
         url: z.string().max(1200),
+        duration: z.number().min(0).max(7200).optional().default(0),
       }),
     )
     .max(40),
