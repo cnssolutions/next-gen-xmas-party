@@ -43,6 +43,11 @@ export default function GlobalMusic() {
           music.setClockOffset(result.serverNow - Date.now());
         }
         music.setMuted(!!result.state?.musicMuted);
+        music.setRoomPause(
+          !!result.state?.musicPaused,
+          Number(result.state?.musicPausedAt) || 0,
+          Number(result.state?.musicShiftMs) || 0,
+        );
       })
       .catch(() => {});
 
@@ -51,6 +56,11 @@ export default function GlobalMusic() {
         if (!event?.data || event.type === "delete") return;
         if (event.data.key !== "live") return;
         music.setMuted(!!event.data.music_muted);
+        music.setRoomPause(
+          !!event.data.music_paused,
+          Number(event.data.music_paused_at) || 0,
+          Number(event.data.music_shift_ms) || 0,
+        );
       });
     } catch {
       // the initial read still applies the host's mute
@@ -126,14 +136,16 @@ export default function GlobalMusic() {
 
   if (!state.total) return null;
 
-  const silent = state.localMuted || state.muted;
+  const silent = state.localMuted || state.muted || state.roomPaused;
   const label = state.blocked
-    ? "Tap for music"
-    : state.localMuted
-      ? "Unmute sound"
-      : state.muted
-        ? "Muted by host"
-        : "Mute sound";
+    ? "Enable sound"
+    : state.roomPaused
+      ? "Music paused"
+      : state.localMuted
+        ? "Unmute sound"
+        : state.muted
+          ? "Muted by host"
+          : "Mute sound";
 
   return (
     <button

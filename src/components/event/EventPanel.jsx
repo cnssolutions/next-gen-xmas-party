@@ -129,7 +129,7 @@ export default function EventPanel({ settings, mode = "wide", projector = false,
           {presence ? (
             <GuestPresence
               count={presence.active || 0}
-              names={(presence.recent || []).map((join) => join.name)}
+              names={presence.recent || []}
               accent={s.accent_color}
               color={s.text_color}
               font={fontStack(s.font_family)}

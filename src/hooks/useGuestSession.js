@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { base44 } from "@/api/base44Client";
-import { closeTab, deviceKey, openTab, sendLeave } from "@/lib/presence";
+import { closeTab, deviceKey, leaveNow, openTab, sendLeave } from "@/lib/presence";
 import { getGuestContext, joinEvent, presenceBeat } from "@/lib/show-fns";
 
 /** How often a device says "still here". Jittered per device, so no bursts. */
@@ -41,8 +41,11 @@ export default function useGuestSession() {
       if (!aliveRef.current) return;
       failsRef.current = 0;
       lastSyncRef.current = Date.now();
-      joinedRef.current = !!result.joined;
-      setContext(result);
+      // A blip in one read must never send a joined guest back to the join form.
+      if (result?.joined || !joinedRef.current) {
+        joinedRef.current = !!result?.joined;
+        setContext(result);
+      }
       setStatus("connected");
     } catch {
       if (!aliveRef.current) return;
@@ -147,11 +150,22 @@ export default function useGuestSession() {
     [joinFn],
   );
 
+  /** Leave the party: out of the count now, back to the join form. */
+  const leave = useCallback(async () => {
+    const key = keyRef.current;
+    joinedRef.current = false;
+    setContext(null);
+    setJoinError("");
+    setStatus("connected");
+    await leaveNow(key);
+  }, []);
+
   return {
     context,
     key: keyRef.current,
     status,
     join,
+    leave,
     joining,
     joinError,
     refresh: sync,

@@ -14,6 +14,13 @@ export default function LiveJoinFeed({
   const seen = useRef(null);
   const [toasts, setToasts] = useState([]);
 
+  // A guest who leaves or expires takes their message with them, and an empty
+  // room never shows a name.
+  useEffect(() => {
+    const here = new Set((Array.isArray(recentJoins) ? recentJoins : []).map((join) => join.id));
+    setToasts((current) => (participants > 0 ? current.filter((t) => here.has(t.id)) : []));
+  }, [recentJoins, participants]);
+
   useEffect(() => {
     const list = Array.isArray(recentJoins) ? recentJoins : [];
     if (seen.current === null) {
@@ -32,6 +39,12 @@ export default function LiveJoinFeed({
     });
   }, [recentJoins, enabled]);
 
+  // Nobody in the room, no welcome: the message follows the count.
+  useEffect(() => {
+    if (participants > 0) return;
+    setToasts((current) => (current.length ? [] : current));
+  }, [participants]);
+
   return (
     <div className={`pointer-events-none ${className}`}>
       {toasts.map((join) => (
@@ -43,15 +56,13 @@ export default function LiveJoinFeed({
           <span style={{ color: accent }}>{join.name}</span> joined the party!
         </div>
       ))}
-      {participants > 0 ? (
-        <div
-          className="flex items-center gap-2 rounded-full border px-4 py-1.5 text-[11px] uppercase tracking-[0.2em] text-white/70"
-          style={{ borderColor: `${accent}44` }}
-        >
-          <span className="h-1.5 w-1.5 rounded-full" style={{ background: accent }} />
-          {participants} {participants === 1 ? "guest" : "guests"} here
-        </div>
-      ) : null}
+      <div
+        className="flex items-center gap-2 rounded-full border px-4 py-1.5 text-[11px] uppercase tracking-[0.2em] text-white/70"
+        style={{ borderColor: `${accent}44` }}
+      >
+        <span className="h-1.5 w-1.5 rounded-full" style={{ background: accent }} />
+        {participants} {participants === 1 ? "guest" : "guests"} here now
+      </div>
     </div>
   );
 }

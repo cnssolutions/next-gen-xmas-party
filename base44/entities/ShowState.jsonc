@@ -89,6 +89,19 @@
       "type": "boolean",
       "default": false
     },
+    "music_paused": {
+      "type": "boolean",
+      "default": false,
+      "description": "Host paused the playlist for every screen; the shared music clock is frozen"
+    },
+    "music_paused_at": {
+      "type": "number",
+      "description": "Server ms when the music was paused, 0 while it plays"
+    },
+    "music_shift_ms": {
+      "type": "number",
+      "description": "Total paused time banked so far, so resume continues where it stopped"
+    },
     "snapshot_id": {
       "type": "string"
     },

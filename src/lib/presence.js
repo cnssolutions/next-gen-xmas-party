@@ -70,6 +70,20 @@ export function closeTab(id) {
   return list.length;
 }
 
+/** The guest tapped Leave: drop this device from the count and wait for it. */
+export async function leaveNow(browserKey) {
+  if (!browserKey) return;
+  try {
+    await fetch(LEAVE_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "leave", browser_key: browserKey }),
+    });
+  } catch {
+    // the heartbeat expiry covers it either way
+  }
+}
+
 /** Best-effort "I am leaving" signal, sent while the page is closing. */
 export function sendLeave(browserKey) {
   if (!browserKey) return;

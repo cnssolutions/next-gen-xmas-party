@@ -156,10 +156,24 @@ let configKey = "";
 let timer = null;
 let failed = new Set();
 let clockOffset = 0;
+/** The host's room-wide pause: it freezes the shared clock, not this device. */
+let roomPaused = false;
+let pauseAt = 0;
+let shiftMs = 0;
 
 /** Aligns the shared clock with the server so device clocks cannot drift. */
 export function setClockOffset(ms) {
   clockOffset = Number.isFinite(ms) ? ms : 0;
+}
+
+/**
+ * The shared music clock. While the host has paused the room it stands still on
+ * the second it stopped, so every device holds the same position and resumes
+ * from there, no matter how long the pause lasted.
+ */
+function sharedNow() {
+  const serverNow = Date.now() + clockOffset;
+  return roomPaused ? Math.max(0, pauseAt - shiftMs) : serverNow - shiftMs;
 }
 
 const listeners = new Set();
@@ -171,6 +185,7 @@ function snapshot() {
     blocked,
     muted,
     localMuted,
+    roomPaused,
     index: activeIndex,
     title: tracks[activeIndex]?.title || "",
     total: tracks.length,
@@ -239,7 +254,7 @@ function resolveTarget(pos) {
   return pos;
 }
 
-function startTrack(index, offset) {
+function startTrack(index, offset, autoplay = true) {
   const track = tracks[index];
   if (!track) return;
   const audio = ensureNode();
@@ -250,6 +265,11 @@ function startTrack(index, offset) {
     audio.currentTime = Math.max(0, offset);
   } catch {
     // the next tick lines it up once metadata is in
+  }
+  if (!autoplay) {
+    audio.pause();
+    emit();
+    return;
   }
   const attempt = audio.play();
   if (attempt?.catch) {
@@ -265,13 +285,14 @@ function startTrack(index, offset) {
 }
 
 function tick(force) {
-  if (!playing || !schedule || !tracks.length) return;
-  const pos = positionAt(Date.now() + clockOffset);
+  if (!schedule || !tracks.length) return;
+  if (!playing && !roomPaused) return;
+  const pos = positionAt(sharedNow());
   if (!pos) return;
   const target = resolveTarget(pos);
   const audio = ensureNode();
   if (target.index !== activeIndex || force) {
-    startTrack(target.index, target.offset);
+    startTrack(target.index, target.offset, !roomPaused);
     return;
   }
   if (Math.abs((audio.currentTime || 0) - target.offset) > DRIFT_LIMIT) {
@@ -281,6 +302,29 @@ function tick(force) {
       // ignore a seek that lands before the file is ready
     }
   }
+  if (roomPaused && !audio.paused) audio.pause();
+}
+
+/**
+ * The host's room-wide pause. It freezes the shared clock instead of stopping
+ * this player, so every screen holds the same second and picks it up again on
+ * resume, and a track change while paused stays paused.
+ */
+export function setRoomPause(paused, pausedAtMs, shift) {
+  const nextPaused = !!paused;
+  const nextAt = Number(pausedAtMs) || 0;
+  const nextShift = Math.max(0, Number(shift) || 0);
+  if (nextPaused === roomPaused && nextAt === pauseAt && nextShift === shiftMs) return;
+  roomPaused = nextPaused;
+  pauseAt = nextAt;
+  shiftMs = nextShift;
+  if (roomPaused) {
+    el?.pause();
+    if (activeIndex >= 0) tick(true);
+  } else if (playing) {
+    tick(true);
+  }
+  emit();
 }
 
 export async function configure(next, shuffle) {

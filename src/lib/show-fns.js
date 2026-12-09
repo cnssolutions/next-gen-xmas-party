@@ -46,6 +46,9 @@ const STATE_DEFAULTS = {
   phase_started_at: 0,
   phase_offset_ms: 0,
   music_muted: false,
+  music_paused: false,
+  music_paused_at: 0,
+  music_shift_ms: 0,
   snapshot_id: "",
 };
 
@@ -72,6 +75,9 @@ function toPublicState(record) {
     phaseOffsetMs: Number(s.phase_offset_ms) || 0,
     snapshotId: s.snapshot_id || "",
     musicMuted: !!s.music_muted,
+    musicPaused: !!s.music_paused,
+    musicPausedAt: Number(s.music_paused_at) || 0,
+    musicShiftMs: Number(s.music_shift_ms) || 0,
   };
 }
 
@@ -101,6 +107,8 @@ async function findBallot(base44, browserKey) {
 
 /** A device stays counted for this long after its last heartbeat. */
 const ACTIVE_MS = 75000;
+/** A welcome message only lives this long after the guest actually joined. */
+const RECENT_MS = 90000;
 /** Every screen's poll lands on this cache, so 50 phones cost one read. */
 const PUBLIC_TTL = 4000;
 let publicCache = { at: 0, value: null };
@@ -132,6 +140,11 @@ const seenMs = (row) => {
   return Number.isFinite(value) ? value : 0;
 };
 
+const joinedMs = (row) => {
+  const value = Date.parse(row.joined_at || row.last_seen || "");
+  return Number.isFinite(value) ? value : 0;
+};
+
 /** Active devices and the names worth welcoming, from one read of the table. */
 function readPresence(list) {
   const cutoff = Date.now() - ACTIVE_MS;
@@ -143,10 +156,12 @@ function readPresence(list) {
   }
   const devices = [...byDevice.values()];
   const active = devices.filter((row) => seenMs(row) >= cutoff);
-  const recent = devices
-    .filter((row) => seenMs(row) >= cutoff - 180000)
-    .sort((a, b) => seenMs(b) - seenMs(a))
-    .slice(0, 4)
+  // A welcome message belongs to a guest who is here right now: it appears with
+  // their count, and it disappears the moment they leave or their presence expires.
+  const recent = active
+    .filter((row) => joinedMs(row) >= Date.now() - RECENT_MS)
+    .sort((a, b) => joinedMs(b) - joinedMs(a))
+    .slice(0, 3)
     .map((row) => ({
       id: row.id,
       name: row.display_name || "A guest",
@@ -264,6 +279,7 @@ async function buildGuestContext(base44, browserKey) {
   return {
     joined: !!participant,
     name: participant?.display_name || "",
+    started: pub.showKind === "live",
     joiningOpen: pub.joiningOpen,
     votingStatus: pub.votingStatus,
     votingMode: pub.votingMode,
@@ -327,6 +343,29 @@ export const joinEvent = createServerFn({ method: "POST" })
     });
     publicCache = { at: 0, value: null };
     return { ok: true, joined: true, context: await buildGuestContext(base44, data.browser_key) };
+  });
+
+/** A guest renaming themselves before the show: one record, never a second one. */
+export const renameGuest = createServerFn({ method: "POST" })
+  .validator(
+    z.object({
+      browser_key: z.string().min(6).max(80),
+      display_name: z.string().min(1).max(40),
+    }),
+  )
+  .handler(async ({ data, context }) => {
+    const name = data.display_name.trim().slice(0, 40);
+    if (!name) return { ok: false, reason: "empty" };
+    const base44 = context.getBase44().asServiceRole;
+    const rows = await listAll(base44, "Participant", { ...LIVE_QUERY, browser_key: data.browser_key }, 3);
+    const row = rows[0];
+    if (!row) return { ok: false, reason: "not_joined" };
+    await base44.entities.Participant.update(row.id, {
+      display_name: name,
+      last_seen: new Date().toISOString(),
+    });
+    publicCache = { at: 0, value: null };
+    return { ok: true, context: await buildGuestContext(base44, data.browser_key) };
   });
 
 /** The guest's screen state. Called on changes and as a slow safety net. */
@@ -523,6 +562,7 @@ export const hostAction = createServerFn({ method: "POST" })
         "set_voting_mode",
         "set_welcome_messages",
         "set_music_muted",
+        "set_music_paused",
         "clear_event",
       ]),
       value: z.union([z.boolean(), z.string(), z.number()]).optional(),
@@ -683,6 +723,26 @@ export const hostAction = createServerFn({ method: "POST" })
       case "set_music_muted": {
         patch.music_muted = data.value === true;
         message = patch.music_muted ? "Music muted." : "Music unmuted.";
+        break;
+      }
+      case "set_music_paused": {
+        // Pause freezes the shared music clock, so every screen stops on the
+        // same second and resumes from it, however long the pause lasts.
+        if (data.value === true) {
+          if (!state.music_paused) {
+            patch.music_paused = true;
+            patch.music_paused_at = now;
+          }
+          message = "Music paused for everyone.";
+        } else {
+          if (state.music_paused) {
+            const held = Math.max(0, now - (Number(state.music_paused_at) || now));
+            patch.music_paused = false;
+            patch.music_paused_at = 0;
+            patch.music_shift_ms = (Number(state.music_shift_ms) || 0) + held;
+          }
+          message = "Music resumed for everyone.";
+        }
         break;
       }
       case "clear_event": {

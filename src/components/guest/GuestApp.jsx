@@ -4,9 +4,10 @@ import HeroMedia from "@/components/event/HeroMedia";
 import BallotFlow from "@/components/guest/BallotFlow";
 import JoinForm from "@/components/guest/JoinForm";
 import LiveVote from "@/components/guest/LiveVote";
+import WaitingActions from "@/components/guest/WaitingActions";
 import useGuestSession from "@/hooks/useGuestSession";
 import { fontStack } from "@/lib/eventSettings";
-import { submitBallot } from "@/lib/show-fns";
+import { renameGuest, submitBallot } from "@/lib/show-fns";
 
 const STATUS_LABEL = {
   connecting: "Connecting…",
@@ -16,9 +17,10 @@ const STATUS_LABEL = {
 };
 
 export default function GuestApp({ settings }) {
-  const { context, key, status, join, joining, joinError, refresh, updateContext } =
+  const { context, key, status, join, leave, joining, joinError, refresh, updateContext } =
     useGuestSession();
   const submitFn = useServerFn(submitBallot);
+  const renameFn = useServerFn(renameGuest);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
 
@@ -93,6 +95,36 @@ export default function GuestApp({ settings }) {
   const font = fontStack(settings?.font_family);
   const style = { accent, color, font };
 
+  const rename = async (next) => {
+    setBusy(true);
+    setNotice("");
+    try {
+      const result = await renameFn({ data: { browser_key: key, display_name: next } });
+      if (result?.context) {
+        updateContext(result.context);
+        return true;
+      }
+      setNotice("That name did not save. Try again.");
+      return false;
+    } catch {
+      setNotice("That name did not save. Try again.");
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Name changes and leaving are only offered before the ceremony starts.
+  const actions = context && !context.started ? (
+    <WaitingActions
+      name={context.name}
+      accent={accent}
+      busy={busy}
+      onRename={rename}
+      onLeave={leave}
+    />
+  ) : null;
+
   const body = () => {
     if (!context) {
       if (status === "connecting") {
@@ -153,6 +185,7 @@ export default function GuestApp({ settings }) {
           color={color}
           font={font}
           name={context.name}
+          actions={actions}
           title={context.votingStatus === "closed" ? "Pre-voting is closed" : `You’re in, ${context.name}!`}
           message={
             context.votingStatus === "closed"
@@ -183,6 +216,7 @@ export default function GuestApp({ settings }) {
         color={color}
         font={font}
         name={context.name}
+        actions={actions}
         title={context.votingStatus === "closed" ? "Voting is closed" : `You’re in, ${context.name}!`}
         message={
           context.votingStatus === "closed"
@@ -249,7 +283,7 @@ function StatusPill({ status, accent }) {
   );
 }
 
-function Waiting({ accent, color, font, name, title, message }) {
+function Waiting({ accent, color, font, name, title, message, actions }) {
   return (
     <div style={{ fontFamily: font, color }}>
       <h1 className="text-3xl font-semibold leading-tight">{title}</h1>
@@ -261,6 +295,7 @@ function Waiting({ accent, color, font, name, title, message }) {
         <span className="h-1.5 w-1.5 rounded-full" style={{ background: accent }} />
         {name ? `Joined as ${name}` : "Waiting"}
       </span>
+      {actions}
     </div>
   );
 }
