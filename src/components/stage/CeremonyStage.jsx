@@ -5,7 +5,7 @@ import StockingGrid from "@/components/stage/StockingGrid";
 import TreeOverlay from "@/components/stage/TreeOverlay";
 import TextPanel from "@/components/stage/TextPanel";
 import QuestionScene from "@/components/stage/QuestionScene";
-import RevealScene from "@/components/stage/RevealScene";
+import { REVEAL_FILL_MS } from "@/lib/reveal";
 
 const cqh = (px) => `${((Number(px) || 0) / 1080) * 100}cqh`;
 
@@ -19,7 +19,6 @@ export default function CeremonyStage({
   phase = "question",
   question = "",
   nominees = [],
-  winnerName = "",
   result = null,
   lights = 0,
   star = false,
@@ -41,8 +40,10 @@ export default function CeremonyStage({
     artAsset ||
     (artUrl ? { url: artUrl, id: "override" } : assets.find((asset) => asset.id === t.art_asset_id));
 
-  const isResults = phase === "results";
-  const isReveal = phase === "reveal" || phase === "applause";
+  // The poll results ARE the reveal: the animated fill and the applause hold
+  // share one scene, and the winner only appears once the fill has settled.
+  const isResults = phase === "results" || phase === "applause";
+  const settled = typeof revealMs !== "number" || revealMs >= REVEAL_FILL_MS;
 
   return (
     <div
@@ -129,7 +130,7 @@ export default function CeremonyStage({
           }}
         >
           <TextPanel
-            variant={isReveal ? "glow" : "card"}
+            variant="card"
             opacity={t.panel_opacity}
             pad={t.panel_pad}
             accent={accent}
@@ -147,18 +148,9 @@ export default function CeremonyStage({
                   }}
                 >
                   {result?.total_votes ?? 0} votes cast
-                  {result?.tie ? " · it’s a tie!" : ""}
+                  {settled && result?.tie ? " · it’s a tie!" : ""}
                 </div>
               </>
-            ) : isReveal ? (
-              <RevealScene
-                template={t}
-                title={result?.results_title || question}
-                winnerName={winnerName}
-                color={color}
-                accent={accent}
-                font={font}
-              />
             ) : (
               <QuestionScene
                 template={t}
@@ -210,6 +202,7 @@ export default function CeremonyStage({
           total={result?.total_votes || 0}
           assets={assets}
           color={color}
+          accent={accent}
           subSize={t.sub_size}
           supportSize={t.support_size || t.sub_size}
           revealMs={revealMs}

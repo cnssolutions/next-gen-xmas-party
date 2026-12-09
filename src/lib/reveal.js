@@ -41,42 +41,40 @@ export function buildRevealPlan(count, seed) {
 
   return Array.from({ length: count }, (_, index) => {
     const slot = order.indexOf(index);
-    let cursor = 700 + slot * 420 + random() * 380;
-    const pieces = 2 + Math.floor(random() * 3);
-    const weights = Array.from({ length: pieces }, () => 0.4 + random() * 1.6);
+    // Every stocking keeps moving until the shared reveal moment: the last
+    // burst always lands exactly on REVEAL_FILL_MS, so the grid settles
+    // together and no lead is readable before then. Bursts start at staggered
+    // times with pauses in between, so nothing fills in unison.
+    const finalStart = REVEAL_FILL_MS - (700 + random() * 400);
+    const starts = [];
+    const bursts = 2 + Math.floor(random() * 3);
+    let cursor = 520 + slot * 620 + random() * 260;
+    for (let burst = 0; burst < bursts - 1; burst += 1) {
+      if (cursor > finalStart - 500) break;
+      starts.push(cursor);
+      cursor += 380 + random() * 1100;
+      cursor += 200 + random() * 700;
+    }
+    starts.push(finalStart);
+
+    const ends = starts.map((start, i) =>
+      i === starts.length - 1
+        ? REVEAL_FILL_MS
+        : Math.min(start + 320 + random() * 900, starts[i + 1] - 120),
+    );
+
+    const weights = starts.map(() => 0.4 + random() * 1.6);
     const total = weights.reduce((sum, weight) => sum + weight, 0);
-
-    const segments = [];
-    let fraction = 0;
-    for (let piece = 0; piece < pieces; piece += 1) {
-      const end = Math.min(REVEAL_FILL_MS, cursor + 320 + random() * 900);
-      if (end <= cursor) break;
-      fraction = Math.min(1, fraction + weights[piece] / total);
-      segments.push({ start: cursor, end, to: fraction });
-      if (fraction >= 1) break;
-      cursor = end + 160 + random() * 620;
-      if (cursor >= REVEAL_FILL_MS) break;
-    }
-
-    if (fraction < 1) {
-      segments.push({
-        start: Math.min(cursor, REVEAL_FILL_MS - 1),
-        end: REVEAL_FILL_MS,
-        to: 1,
-      });
-    }
-
-    // Stretch or squeeze the bursts so the fill lands between 5.2s and 8s,
-    // spread across the nominees, keeping the uneven rhythm intact.
-    const reached = segments[segments.length - 1].end;
-    const spread = count > 1 ? slot / (count - 1) : 1;
-    const target = Math.min(REVEAL_FILL_MS, 5200 + spread * 2400 + random() * 380);
-    const factor = reached > 0 ? target / reached : 1;
-    return segments.map((segment) => ({
-      start: Math.round(segment.start * factor),
-      end: Math.round(Math.min(REVEAL_FILL_MS, segment.end * factor)),
-      to: segment.to,
-    }));
+    let running = 0;
+    return starts.map((start, i) => {
+      running += weights[i];
+      return {
+        start: Math.round(start),
+        end: Math.round(ends[i]),
+        // The final burst is exactly 1, so the fill stops on the saved share.
+        to: i === starts.length - 1 ? 1 : running / total,
+      };
+    });
   });
 }
 

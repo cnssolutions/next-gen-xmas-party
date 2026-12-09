@@ -26,11 +26,10 @@ export function sortResults(list) {
 
 /* ---------------------------------------------------------------- templates */
 
-export const TEMPLATE_KEYS = ["question", "reveal", "results"];
+export const TEMPLATE_KEYS = ["question", "results"];
 
 export const TEMPLATE_LABELS = {
   question: "Question + nominees",
-  reveal: "Winner reveal",
   results: "Poll results",
 };
 
@@ -304,6 +303,30 @@ export function rehearsalVotes(nominees, seed = "rehearsal") {
 }
 
 /**
+ * Votes and percentages from one set of counts. Percentages use the largest
+ * remainder, so they always add up to exactly 100 instead of 99 or 101.
+ */
+export function voteShares(nominees) {
+  const list = (nominees || []).map((nominee) => ({
+    ...nominee,
+    votes: Math.max(0, Math.round(Number(nominee.votes) || 0)),
+  }));
+  const total = list.reduce((sum, nominee) => sum + nominee.votes, 0);
+  if (!total) return list.map((nominee) => ({ ...nominee, percent: 0 }));
+
+  const exact = list.map((nominee) => (nominee.votes / total) * 100);
+  const percents = exact.map((value) => Math.floor(value));
+  const order = exact
+    .map((value, index) => ({ index, fraction: value - Math.floor(value) }))
+    .sort((a, b) => b.fraction - a.fraction);
+  let left = 100 - percents.reduce((sum, value) => sum + value, 0);
+  for (let step = 0; left > 0; step += 1, left -= 1) {
+    percents[order[step % order.length].index] += 1;
+  }
+  return list.map((nominee, index) => ({ ...nominee, percent: percents[index] }));
+}
+
+/**
  * Rehearsal runs the lineup saved in Admin, in show order, with a stable set of
  * fake votes. Nothing here touches ballots, saved results or live totals.
  */
@@ -315,9 +338,12 @@ export function buildRehearsal(awards, seed = "rehearsal") {
   const results = ordered.map((award, index) => {
     const names = award.nominees || [];
     const votes = rehearsalVotes(names, `${seed}-${award.uid}`);
-    const total = votes.reduce((sum, value) => sum + value, 0);
-    const max = votes.reduce((best, value) => Math.max(best, value), 0);
-    const tie = total > 0 && votes.filter((value) => value === max).length > 1;
+    const nominees = voteShares(
+      names.map((nominee, i) => ({ id: nominee.id, name: nominee.name, votes: votes[i] || 0 })),
+    );
+    const total = nominees.reduce((sum, nominee) => sum + nominee.votes, 0);
+    const max = nominees.reduce((best, nominee) => Math.max(best, nominee.votes), 0);
+    const tie = total > 0 && nominees.filter((nominee) => nominee.votes === max).length > 1;
     return {
       snapshot_id: "rehearsal",
       award_id: award.uid,
@@ -327,12 +353,7 @@ export function buildRehearsal(awards, seed = "rehearsal") {
       is_bonus: !!award.is_bonus,
       total_votes: total,
       tie,
-      nominees: names.map((nominee, i) => ({
-        id: nominee.id,
-        name: nominee.name,
-        votes: votes[i] || 0,
-        percent: total ? Math.round(((votes[i] || 0) / total) * 100) : 0,
-      })),
+      nominees,
     };
   });
 

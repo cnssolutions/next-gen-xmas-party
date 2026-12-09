@@ -3,7 +3,7 @@ import { setResponseStatus } from "@tanstack/react-start/server";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth-middleware";
 import { normalizeSettings, DEFAULT_SETTINGS } from "@/lib/eventSettings";
-import { newId, rows, sortAwards, sortResults } from "@/lib/awards";
+import { newId, rows, sortAwards, sortResults, voteShares } from "@/lib/awards";
 
 const STATE_KEY = "live";
 const SETTINGS_KEY = "main";
@@ -217,11 +217,13 @@ export const closeVoting = createServerFn({ method: "POST" })
     const snapshotId = newId();
     const enabled = awards.filter((award) => award.enabled !== false);
     const results = enabled.map((award, index) => {
-      const nominees = (award.nominees || []).map((nominee) => ({
-        id: nominee.id,
-        name: nominee.name,
-        votes: tally.get(`${award.uid}::${nominee.id}`) || 0,
-      }));
+      const nominees = voteShares(
+        (award.nominees || []).map((nominee) => ({
+          id: nominee.id,
+          name: nominee.name,
+          votes: tally.get(`${award.uid}::${nominee.id}`) || 0,
+        })),
+      );
       const total = nominees.reduce((sum, nominee) => sum + nominee.votes, 0);
       const max = nominees.reduce((best, nominee) => Math.max(best, nominee.votes), 0);
       const tie = total > 0 && nominees.filter((nominee) => nominee.votes === max).length > 1;
@@ -234,10 +236,7 @@ export const closeVoting = createServerFn({ method: "POST" })
         is_bonus: !!award.is_bonus,
         total_votes: total,
         tie,
-        nominees: nominees.map((nominee) => ({
-          ...nominee,
-          percent: total ? Math.round((nominee.votes / total) * 100) : 0,
-        })),
+        nominees,
       };
     });
 

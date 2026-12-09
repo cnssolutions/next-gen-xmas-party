@@ -130,13 +130,6 @@ export default function ShowSection({ draft, update, assets, summary, onChanged,
     }, 4000);
   };
 
-  const revealOptions = [
-    { value: "", label: "No default reveal artwork" },
-    ...assets
-      .filter((asset) => asset.kind === "image" || asset.kind === "video")
-      .map((asset) => ({ value: asset.id, label: asset.name || asset.url.slice(-24) })),
-  ];
-
   return (
     <div className="space-y-5">
       {dirty ? (
@@ -160,30 +153,13 @@ export default function ShowSection({ draft, update, assets, summary, onChanged,
           ]}
         />
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-          <NumField label="Nominees" value={draft.t_nominees} onChange={(v) => update({ t_nominees: v })} />
-          <NumField label="Suspense" value={draft.t_suspense} onChange={(v) => update({ t_suspense: v })} />
-          <NumField label="Reveal" value={draft.t_reveal} onChange={(v) => update({ t_reveal: v })} />
+          <NumField label="Question" value={draft.t_nominees} onChange={(v) => update({ t_nominees: v })} />
           <NumField label="Applause" value={draft.t_applause} onChange={(v) => update({ t_applause: v })} />
-          <NumField label="Results" value={draft.t_results} onChange={(v) => update({ t_results: v })} />
-          <NumField
-            label="Name appears"
-            value={draft.t_winner_delay}
-            onChange={(v) => update({ t_winner_delay: v })}
-          />
         </div>
         <p className="text-xs text-white/30">
-          The winner’s name fades in this many seconds after each reveal starts, over your reveal video.
+          Each award shows the question, then the 8 second stocking fill that settles on the saved results
+          and announces the winner, then holds for applause. Manual mode waits for your press between them.
         </p>
-        <p className="text-xs text-white/30">
-          Poll results always run the 8 second stocking fill plus a 5 second hold, so the projector uses at
-          least 13 seconds here.
-        </p>
-        <SelectField
-          label="Default reveal artwork"
-          value={draft.default_reveal_asset_id}
-          onChange={(value) => update({ default_reveal_asset_id: value })}
-          options={revealOptions}
-        />
       </SectionCard>
 
       <SectionCard title="Sound" description="Plays on the projector only.">
@@ -209,7 +185,7 @@ export default function ShowSection({ draft, update, assets, summary, onChanged,
           value={draft.winner_sound_url}
           assets={assets}
           onChange={(url) => update({ winner_sound_url: url })}
-          hint="One cue per reveal"
+          hint="Plays once the stockings finish filling"
         />
         <RangeField
           label="Winner sound volume"

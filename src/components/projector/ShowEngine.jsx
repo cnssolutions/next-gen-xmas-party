@@ -13,23 +13,18 @@ import { REVEAL_FILL_MS } from "@/lib/reveal";
 
 const STORE_KEY = "ngx-show-state";
 
+// One order for both modes: the question, then the animated poll results that
+// settle on the saved counts, then a hold for applause. The results screen is
+// the only reveal, so there is no separate winner card.
 const NEXT_PHASE = {
-  timer: {
-    question: "suspense",
-    suspense: "reveal",
-    reveal: "applause",
-    applause: "results",
-    results: "done",
-  },
-  manual: { question: "reveal", reveal: "results", results: "done" },
+  timer: { question: "results", results: "applause", applause: "done" },
+  manual: { question: "results", results: "done" },
 };
 
 const PHASE_KEY = {
   question: "question",
-  suspense: "question",
-  reveal: "reveal",
-  applause: "reveal",
   results: "results",
+  applause: "results",
 };
 
 export default function ShowEngine({ bundle, settings, start }) {
@@ -41,7 +36,6 @@ export default function ShowEngine({ bundle, settings, start }) {
   const [phase, setPhase] = useState("question");
   const [paused, setPaused] = useState(false);
   const [muted, setMuted] = useState(false);
-  const [nameVisible, setNameVisible] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -51,7 +45,6 @@ export default function ShowEngine({ bundle, settings, start }) {
   const videoRef = useRef(null);
   const bgmRef = useRef(null);
   const hideTimer = useRef(null);
-  const keepAlive = useRef([]);
   const booted = useRef(false);
   const elapsedRef = useRef(0);
   const anchorRef = useRef(0);
@@ -67,40 +60,19 @@ export default function ShowEngine({ bundle, settings, start }) {
   const results = show === "rehearsal" ? rehearsal.results : bundle.results;
   const templates = useMemo(() => templateMap(bundle.templates), [bundle.templates]);
 
-  const preload = useCallback(
-    () => {
-      const urls = new Set();
-      for (const item of bundle.awards) {
-        const id = item.reveal_asset_id || settings.default_reveal_asset_id;
-        const asset = bundle.assets.find((entry) => entry.id === id);
-        if (asset) urls.add(asset.url);
-      }
-      keepAlive.current = [...urls].map((url) => {
-        const video = document.createElement("video");
-        video.preload = "auto";
-        video.muted = true;
-        video.src = url;
-        return video;
-      });
-    },
-    [bundle.awards, bundle.assets, settings.default_reveal_asset_id],
-  );
-
   const startShow = useCallback(
     (kind) => {
       if (!bundle.awards.length) {
         toast.error("Add awards in Admin first.");
         return;
       }
-      preload();
       setShow(kind);
       setIndex(0);
       setPhase("question");
       setPaused(false);
-      setNameVisible(false);
       setControlsVisible(true);
     },
-    [bundle.awards, preload],
+    [bundle.awards],
   );
 
   const advance = useCallback(() => {
@@ -110,7 +82,6 @@ export default function ShowEngine({ bundle, settings, start }) {
       if (index + 1 < lineup.length) {
         setIndex(index + 1);
         setPhase("question");
-        setNameVisible(false);
       } else {
         setShow(null);
         setIndex(0);
@@ -124,7 +95,6 @@ export default function ShowEngine({ bundle, settings, start }) {
   const back = useCallback(() => {
     if (phase === "question" && index > 0) {
       setIndex(index - 1);
-      setNameVisible(false);
     }
     setPhase("question");
   }, [phase, index]);
@@ -134,7 +104,6 @@ export default function ShowEngine({ bundle, settings, start }) {
       if (target < 0 || target >= lineup.length) return;
       setIndex(target);
       setPhase("question");
-      setNameVisible(false);
     },
     [lineup.length],
   );
@@ -144,13 +113,6 @@ export default function ShowEngine({ bundle, settings, start }) {
     `${show}-${index}-${phase}`,
     phaseSeconds(settings, phase) * 1000,
     advance,
-  );
-
-  useTimeline(
-    !!show && phase === "reveal" && !paused,
-    `name-${show}-${index}`,
-    settings.t_winner_delay * 1000,
-    () => setNameVisible(true),
   );
 
   useEffect(() => {
@@ -184,12 +146,14 @@ export default function ShowEngine({ bundle, settings, start }) {
       if (!raw) return;
       const saved = JSON.parse(raw);
       if (!saved?.show) return;
-      const resume = saved.phase === "results" ? Number(saved.revealMs) || 0 : 0;
+      // A show saved by an older phase order resumes at the question.
+      const restored = PHASE_KEY[saved.phase] ? saved.phase : "question";
+      const resume = restored === "results" ? Number(saved.revealMs) || 0 : 0;
       elapsedRef.current = Math.max(0, Math.min(resume, REVEAL_FILL_MS));
       setRevealMs(elapsedRef.current);
       setShow(saved.show);
       setIndex(saved.index || 0);
-      setPhase(saved.phase || "question");
+      setPhase(restored);
       setPaused(!!saved.paused);
     } catch {
       // nothing saved
@@ -236,18 +200,21 @@ export default function ShowEngine({ bundle, settings, start }) {
     else element.pause();
   }, [show, muted, settings.bgm_url, settings.bgm_volume]);
 
+  // The shared reveal moment: every stocking has settled on the saved counts.
+  const fillDone = phase === "results" && revealMs >= REVEAL_FILL_MS;
+
   useEffect(() => {
-    if (phase !== "reveal" || !show || muted || !settings.winner_sound_url) return;
+    if (!fillDone || !show || muted || !settings.winner_sound_url) return;
     const cue = new Audio(settings.winner_sound_url);
     cue.volume = Math.min(1, Math.max(0, settings.winner_volume / 100));
     cue.play().catch(() => {});
-  }, [phase, index, show, muted, settings.winner_sound_url, settings.winner_volume]);
+  }, [fillDone, index, show, muted, settings.winner_sound_url, settings.winner_volume]);
 
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
     if (paused) video.pause();
-    else if (phase === "reveal" || phase === "applause") video.play().catch(() => {});
+    else if (phase === "results" || phase === "applause") video.play().catch(() => {});
   }, [phase, paused, index]);
 
   useEffect(() => {
@@ -318,18 +285,11 @@ export default function ShowEngine({ bundle, settings, start }) {
 
   const award = lineup[index] || null;
   const awardResult = results.find((row) => row.award_id === award?.uid) || null;
-  const winner =
-    awardResult?.total_votes > 0 && awardResult?.nominees?.length > 0
-      ? [...awardResult.nominees].sort((a, b) => b.votes - a.votes)[0]
-      : null;
-  const revealAsset =
-    bundle.assets.find(
-      (asset) => asset.id === (award?.reveal_asset_id || settings.default_reveal_asset_id),
-    ) || null;
 
+  const onResults = phase === "results" || phase === "applause";
   const regularBefore = lineup.slice(0, index).filter((item) => !item.is_bonus).length;
-  const lights = phase === "results" && !award?.is_bonus ? regularBefore + 1 : regularBefore;
-  const star = phase === "results" && !!award?.is_bonus;
+  const lights = onResults && !award?.is_bonus ? regularBefore + 1 : regularBefore;
+  const star = onResults && !!award?.is_bonus;
   const template = templates[PHASE_KEY[phase] || "question"];
 
   return (
@@ -343,12 +303,10 @@ export default function ShowEngine({ bundle, settings, start }) {
           phase={phase}
           question={award?.question || ""}
           nominees={award?.nominees || []}
-          winnerName={nameVisible ? winner?.name || "" : ""}
           result={awardResult}
           lights={lights}
           star={star}
           showTree={!!settings.tree_enabled}
-          artAsset={PHASE_KEY[phase] === "reveal" ? revealAsset : null}
           videoKey={`${show}-${index}`}
           videoRef={videoRef}
           assets={bundle.assets}

@@ -46,7 +46,6 @@ function previewScene(longName) {
   return {
     question: "Most likely to show up with a coffee in their hand?",
     nominees,
-    winnerName: names[0],
     result: {
       results_title: "Coffee in hand",
       total_votes: total,
@@ -157,7 +156,6 @@ export default function StudioSection({ settings, templates, assets, onAssets, o
             phase={activeKey}
             question={scene.question}
             nominees={scene.nominees}
-            winnerName={scene.winnerName}
             result={scene.result}
             assets={assets}
             showTree={false}

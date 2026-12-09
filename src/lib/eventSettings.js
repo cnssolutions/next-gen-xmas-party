@@ -1,3 +1,5 @@
+import { REVEAL_FILL_MS } from "@/lib/reveal";
+
 export const DEFAULT_VIDEO_URL =
   "https://media.base44.com/videos/public/user_692227a9dea100a6f5ddcfe4/14fb7a382c188a86efc33609b6f78fd1_hf_20261209_184424_61e3c152-7066-432f-bc0e-faf6445cdd3f.mp4";
 
@@ -127,15 +129,14 @@ export function normalizeSettings(raw) {
   };
 }
 
-/** Seconds each phase holds, in show order. */
+/** Seconds each phase holds, in show order: question → results → applause. */
 export function phaseSeconds(settings, phase) {
   const s = settings || DEFAULT_SETTINGS;
   if (phase === "question") return s.t_nominees;
-  if (phase === "suspense") return s.t_suspense;
-  if (phase === "reveal") return s.t_reveal;
   if (phase === "applause") return s.t_applause;
-  // The results screen always runs the 8s stocking fill plus a 5s hold.
-  if (phase === "results") return Math.max(s.t_results, 13);
+  // The poll results ARE the reveal: hold the fill for its full length plus a
+  // beat, then applause keeps the settled results on screen.
+  if (phase === "results") return (REVEAL_FILL_MS + 400) / 1000;
   return 5;
 }
 
