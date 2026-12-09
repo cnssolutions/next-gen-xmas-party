@@ -163,22 +163,7 @@ export default function ShowSection({ draft, update, assets, summary, onChanged,
       </SectionCard>
 
       <SectionCard title="Sound" description="Plays on the projector only.">
-        <UrlSlot
-          label="Background music"
-          kind="audio"
-          value={draft.bgm_url}
-          assets={assets}
-          onChange={(url) => update({ bgm_url: url })}
-          hint="Loops under the whole ceremony"
-        />
-        <RangeField
-          label="Music volume"
-          value={draft.bgm_volume}
-          min={0}
-          max={100}
-          suffix="%"
-          onChange={(value) => update({ bgm_volume: value })}
-        />
+        <PlaylistEditor draft={draft} update={update} />
         <UrlSlot
           label="Winner sound"
           kind="audio"

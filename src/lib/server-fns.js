@@ -38,6 +38,9 @@ const EDITABLE_KEYS = [
   "t_applause",
   "t_results",
   "t_winner_delay",
+  "playlist",
+  "playlist_loop",
+  "playlist_shuffle",
   "bgm_url",
   "bgm_volume",
   "winner_sound_url",
@@ -98,6 +101,17 @@ const settingsSchema = z.object({
   t_applause: z.number(),
   t_results: z.number(),
   t_winner_delay: z.number(),
+  playlist: z
+    .array(
+      z.object({
+        id: z.string().max(80),
+        title: z.string().max(120),
+        url: z.string().max(1200),
+      }),
+    )
+    .max(40),
+  playlist_loop: z.boolean(),
+  playlist_shuffle: z.boolean(),
   bgm_url: z.string().max(1200),
   bgm_volume: z.number(),
   winner_sound_url: z.string().max(1200),

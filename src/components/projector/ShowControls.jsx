@@ -28,7 +28,6 @@ export default function ShowControls({
   onJump,
   onStop,
   onFullscreen,
-  onTestAudio,
 }) {
   const live = kind === "live";
 
@@ -69,14 +68,6 @@ export default function ShowControls({
           </option>
         ))}
       </select>
-
-      <button
-        type="button"
-        onClick={onTestAudio}
-        className="h-9 rounded-full border border-white/15 bg-black/40 px-3 text-[10px] uppercase tracking-[0.14em] text-white/60 backdrop-blur transition hover:text-white"
-      >
-        Test audio
-      </button>
 
       <button type="button" onClick={onFullscreen} className={icon} aria-label="Fullscreen">
         {isFullscreen ? <Minimize size={15} /> : <Maximize size={15} />}

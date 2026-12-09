@@ -144,6 +144,32 @@
       "type": "number",
       "default": 1
     },
+    "playlist": {
+      "type": "array",
+      "description": "Background music tracks, played in this order",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "playlist_loop": {
+      "type": "boolean",
+      "default": true
+    },
+    "playlist_shuffle": {
+      "type": "boolean",
+      "default": false
+    },
     "bgm_url": {
       "type": "string"
     },

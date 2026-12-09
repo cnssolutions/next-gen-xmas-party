@@ -66,6 +66,9 @@ export const DEFAULT_SETTINGS = {
   t_applause: 8,
   t_results: 14,
   t_winner_delay: 1,
+  playlist: [],
+  playlist_loop: true,
+  playlist_shuffle: false,
   bgm_url: "",
   bgm_volume: 35,
   winner_sound_url: "",
@@ -80,6 +83,18 @@ const clampNumber = (value, fallback, min, max) => {
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, Math.round(n)));
 };
+
+function normalizePlaylist(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((track) => track && typeof track.url === "string" && track.url.trim())
+    .slice(0, 40)
+    .map((track, index) => ({
+      id: typeof track.id === "string" && track.id ? track.id : `track-${index}`,
+      title: typeof track.title === "string" ? track.title.slice(0, 120) : "",
+      url: track.url.trim().slice(0, 1200),
+    }));
+}
 
 export function normalizeSettings(raw) {
   const merged = { ...DEFAULT_SETTINGS, ...(raw || {}) };
@@ -119,6 +134,9 @@ export function normalizeSettings(raw) {
     t_applause: clampNumber(merged.t_applause, DEFAULT_SETTINGS.t_applause, 0, 120),
     t_results: clampNumber(merged.t_results, DEFAULT_SETTINGS.t_results, 1, 120),
     t_winner_delay: clampNumber(merged.t_winner_delay, DEFAULT_SETTINGS.t_winner_delay, 0, 30),
+    playlist: normalizePlaylist(merged.playlist),
+    playlist_loop: merged.playlist_loop !== false,
+    playlist_shuffle: !!merged.playlist_shuffle,
     bgm_url: text("bgm_url"),
     winner_sound_url: text("winner_sound_url"),
     tree_url: text("tree_url"),
