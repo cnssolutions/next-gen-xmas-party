@@ -18,6 +18,31 @@
       ],
       "default": "submitted"
     },
+    "mode": {
+      "type": "string",
+      "enum": [
+        "live",
+        "pre"
+      ],
+      "enumColors": [
+        "blue",
+        "purple"
+      ],
+      "default": "live"
+    },
+    "namespace": {
+      "type": "string",
+      "enum": [
+        "live",
+        "sim"
+      ],
+      "enumColors": [
+        "green",
+        "gray"
+      ],
+      "default": "live",
+      "description": "sim rows belong to the isolated load test and never touch the event"
+    },
     "submitted_at": {
       "type": "string"
     },

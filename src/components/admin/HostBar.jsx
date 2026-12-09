@@ -1,38 +1,13 @@
-import { useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { useServerFn } from "@tanstack/react-start";
-import { toast } from "sonner";
-import { openVoting, closeVoting } from "@/lib/show-fns";
 
 const pill =
   "rounded-full border border-white/15 px-3 py-1.5 text-[10px] uppercase tracking-[0.14em] text-white/60 transition hover:border-[#c9a45f]/60 hover:text-white";
 
-export default function HostControls({ summary, onChanged }) {
-  const openFn = useServerFn(openVoting);
-  const closeFn = useServerFn(closeVoting);
-  const [busy, setBusy] = useState("");
-
-  const status = summary?.votingStatus || "waiting";
-
-  const run = async (kind) => {
-    setBusy(kind);
-    try {
-      if (kind === "open") {
-        await openFn();
-        toast.success("Voting is open. Waiting phones get the ballot now.");
-      } else {
-        const result = await closeFn();
-        toast.success(
-          `Voting closed. ${result.ballots} ballots counted into ${result.results} results.`,
-        );
-      }
-      onChanged?.();
-    } catch {
-      toast.error("That did not work. Are you signed in as an admin?");
-    } finally {
-      setBusy("");
-    }
-  };
+/** A quick look at the running event, with the real controls on the host screen. */
+export default function HostBar({ summary }) {
+  const state = summary?.state;
+  const counts = summary?.counts || { joined: 0, complete: 0, current: 0 };
+  const status = state?.votingStatus || "waiting";
 
   return (
     <div className="rounded-2xl border border-white/10 bg-white/[0.035] p-4">
@@ -48,50 +23,31 @@ export default function HostControls({ summary, onChanged }) {
         >
           Voting {status}
         </span>
+        <span
+          className={`rounded-full px-2.5 py-1 text-[10px] uppercase tracking-[0.16em] ${
+            state?.joiningOpen === false ? "bg-amber-400/15 text-amber-300" : "bg-white/10 text-white/50"
+          }`}
+        >
+          Joining {state?.joiningOpen === false ? "closed" : "open"}
+        </span>
         <span className="mr-2 text-[11px] text-white/35">
-          {summary?.ballots ?? 0} ballots · {summary?.awards ?? 0} awards
+          {counts.joined} guests · {counts.complete} ballots ·{" "}
+          {state?.votingMode === "pre" ? "pre-voting" : "live voting"}
         </span>
 
+        <Link to="/host" target="_blank" className={pill}>
+          Host screen
+        </Link>
         <Link to="/projector" target="_blank" className={pill}>
-          Open projector
+          Projector
         </Link>
-        <Link
-          to="/projector"
-          search={{ start: "rehearsal" }}
-          target="_blank"
-          className={pill}
-        >
-          Start rehearsal
-        </Link>
-
-        {status === "open" ? (
-          <button
-            type="button"
-            onClick={() => run("close")}
-            disabled={busy === "close"}
-            className="rounded-full bg-[#c9a45f] px-4 py-1.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-[#12241b] transition hover:brightness-105 disabled:opacity-40"
-          >
-            Close voting
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={() => run("open")}
-            disabled={busy === "open"}
-            className="rounded-full bg-[#c9a45f] px-4 py-1.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-[#12241b] transition hover:brightness-105 disabled:opacity-40"
-          >
-            {busy === "open" ? "Opening…" : "Open voting"}
-          </button>
-        )}
-        <Link
-          to="/projector"
-          search={{ start: "live" }}
-          target="_blank"
-          className={pill}
-        >
-          Start live ceremony
+        <Link to="/projector" search={{ start: "rehearsal" }} target="_blank" className={pill}>
+          Rehearse
         </Link>
       </div>
+      <p className="mt-2 text-[11px] text-white/30">
+        Open, close, pause, advance and mute music from the host screen on your phone.
+      </p>
     </div>
   );
 }

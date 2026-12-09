@@ -1,335 +1,307 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
-import { toast } from "sonner";
 import CeremonyStage from "@/components/stage/CeremonyStage";
 import EventStage from "@/components/event/EventStage";
-import ShowControls from "@/components/projector/ShowControls";
-import * as music from "@/lib/musicSync";
-import WaitingBar from "@/components/projector/WaitingBar";
+import LiveJoinFeed from "@/components/projector/LiveJoinFeed";
 import useTimeline from "@/hooks/use-timeline";
 import { phaseSeconds } from "@/lib/eventSettings";
 import { buildRehearsal, templateMap } from "@/lib/awards";
-import { closeVoting, openVoting } from "@/lib/show-fns";
+import { getShowState } from "@/lib/show-fns";
+import { phaseElapsedMs, showLineup } from "@/lib/showState";
 import { REVEAL_FILL_MS } from "@/lib/reveal";
 
-const STORE_KEY = "ngx-show-state";
-
-// One order for both modes: the question, then the animated poll results that
-// settle on the saved counts, then a hold for applause. The results screen is
-// the only reveal, so there is no separate winner card.
-const NEXT_PHASE = {
-  timer: { question: "results", results: "applause", applause: "done" },
-  manual: { question: "results", results: "done" },
-};
-
-const PHASE_KEY = {
-  question: "question",
-  results: "results",
-  applause: "results",
-};
-
+/**
+ * The projector mirrors the host. It never drives the show itself: it polls the
+ * show state, renders the current question or the animated results, and keeps
+ * the fireplace playing underneath.
+ *
+ * Rehearsal is local to this screen: same saved questions, 25 practice votes per
+ * question, nothing written to the event.
+ */
 export default function ShowEngine({ bundle, settings, start }) {
-  const openFn = useServerFn(openVoting);
-  const closeFn = useServerFn(closeVoting);
+  const router = useRouter();
+  const loadState = useServerFn(getShowState);
 
-  const [show, setShow] = useState(null);
-  const [index, setIndex] = useState(0);
-  const [phase, setPhase] = useState("question");
-  const [paused, setPaused] = useState(false);
-  const [muted, setMuted] = useState(false);
-  const [controlsVisible, setControlsVisible] = useState(true);
-  const [isFullscreen, setIsFullscreen] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [votingStatus, setVotingStatus] = useState(bundle.votingStatus || "waiting");
-  const [revealMs, setRevealMs] = useState(0);
+  const [live, setLive] = useState(() => ({
+    state: bundle.state,
+    participants: 0,
+    ballots: 0,
+    recentJoins: [],
+    serverNow: Date.now(),
+  }));
+  const [now, setNow] = useState(() => Date.now());
+  const [rehearsal, setRehearsal] = useState(null);
 
-  const videoRef = useRef(null);
-  const hideTimer = useRef(null);
-  const booted = useRef(false);
-  const elapsedRef = useRef(0);
-  const anchorRef = useRef(0);
+  const snapshot = useRef(bundle.state?.snapshotId || "");
+  const offset = useRef(0);
+  const soundKey = useRef("");
 
-  // Rehearsal runs the saved lineup with stable fake votes, never sample names.
-  const rehearsal = useMemo(() => buildRehearsal(bundle.awards), [bundle.awards]);
-
-  const lineup = useMemo(() => {
-    const list = show === "rehearsal" ? rehearsal.awards : bundle.awards;
-    return [...list].sort((a, b) => (a.is_bonus ? 1 : 0) - (b.is_bonus ? 1 : 0));
-  }, [show, bundle.awards, rehearsal.awards]);
-
-  const results = show === "rehearsal" ? rehearsal.results : bundle.results;
-  const templates = useMemo(() => templateMap(bundle.templates), [bundle.templates]);
-
-  const startShow = useCallback(
-    (kind) => {
-      if (!bundle.awards.length) {
-        toast.error("Add awards in Admin first.");
-        return;
+  useEffect(() => {
+    let alive = true;
+    const poll = async () => {
+      try {
+        const result = await loadState();
+        if (!alive || !result) return;
+        offset.current = (result.serverNow || Date.now()) - Date.now();
+        setLive(result);
+        const next = result.state?.snapshotId || "";
+        if (next !== snapshot.current) {
+          snapshot.current = next;
+          router.invalidate();
+        }
+      } catch {
+        // the next poll retries
       }
-      setShow(kind);
-      setIndex(0);
-      setPhase("question");
-      setPaused(false);
-      setControlsVisible(true);
-    },
-    [bundle.awards],
-  );
+    };
+    poll();
+    const id = window.setInterval(poll, 2000);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, [loadState, router]);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 200);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const state = live.state || bundle.state;
+  const lineup = useMemo(() => showLineup(bundle.awards), [bundle.awards]);
+  const templates = useMemo(() => templateMap(bundle.templates), [bundle.templates]);
+  const practice = useMemo(() => buildRehearsal(bundle.awards), [bundle.awards]);
+
+  /* ------------------------------------------------------------- rehearsal */
+
+  const startRehearsal = useCallback(() => {
+    if (!practice.awards.length) return;
+    setRehearsal({ index: 0, phase: "question", paused: false, revealMs: 0, startedAt: Date.now() });
+  }, [practice.awards.length]);
+
+  useEffect(() => {
+    if (start === "rehearsal") startRehearsal();
+  }, [start, startRehearsal]);
 
   const advance = useCallback(() => {
-    const mode = settings.mode === "manual" ? "manual" : "timer";
-    const next = NEXT_PHASE[mode][phase] || "done";
-    if (next === "done") {
-      if (index + 1 < lineup.length) {
-        setIndex(index + 1);
-        setPhase("question");
-      } else {
-        setShow(null);
-        setIndex(0);
-        setPhase("question");
+    setRehearsal((current) => {
+      if (!current) return current;
+      if (current.phase === "question") {
+        return { ...current, phase: "results", paused: false, revealMs: 0, startedAt: Date.now() };
       }
-      return;
-    }
-    setPhase(next);
-  }, [settings.mode, phase, index, lineup.length]);
+      if (current.index + 1 < practice.awards.length) {
+        return {
+          index: current.index + 1,
+          phase: "question",
+          paused: false,
+          revealMs: 0,
+          startedAt: Date.now(),
+        };
+      }
+      return null;
+    });
+  }, [practice.awards.length]);
 
-  const back = useCallback(() => {
-    if (phase === "question" && index > 0) {
-      setIndex(index - 1);
-    }
-    setPhase("question");
-  }, [phase, index]);
-
-  const jump = useCallback(
-    (target) => {
-      if (target < 0 || target >= lineup.length) return;
-      setIndex(target);
-      setPhase("question");
+  const step = useCallback(
+    (delta) => {
+      setRehearsal((current) => {
+        if (!current) return current;
+        const index = Math.max(0, Math.min(practice.awards.length - 1, current.index + delta));
+        return { index, phase: "question", paused: false, revealMs: 0, startedAt: Date.now() };
+      });
     },
-    [lineup.length],
+    [practice.awards.length],
   );
 
+  const togglePause = useCallback(() => {
+    setRehearsal((current) => {
+      if (!current) return current;
+      if (current.paused) {
+        return { ...current, paused: false, startedAt: Date.now() - current.revealMs };
+      }
+      const elapsed =
+        current.phase === "results"
+          ? Math.min(REVEAL_FILL_MS, Math.max(0, Date.now() - current.startedAt))
+          : current.revealMs;
+      return { ...current, paused: true, revealMs: elapsed };
+    });
+  }, []);
+
   useTimeline(
-    !!show && settings.mode === "timer" && !paused,
-    `${show}-${index}-${phase}`,
-    phaseSeconds(settings, phase) * 1000,
+    !!rehearsal && settings.mode === "timer" && !rehearsal.paused,
+    `${rehearsal?.index}-${rehearsal?.phase}`,
+    phaseSeconds(settings, rehearsal?.phase || "question") * 1000,
     advance,
   );
 
-  useEffect(() => {
-    setVotingStatus(bundle.votingStatus || "waiting");
-  }, [bundle.votingStatus]);
+  /* ----------------------------------------------------------- live state */
 
-  const saveState = useCallback(() => {
-    try {
-      if (!show) {
-        window.localStorage.removeItem(STORE_KEY);
-        return;
-      }
-      window.localStorage.setItem(
-        STORE_KEY,
-        JSON.stringify({ show, index, phase, paused, revealMs: Math.round(elapsedRef.current) }),
-      );
-    } catch {
-      // storage can be blocked
-    }
-  }, [show, index, phase, paused]);
+  const showLive = state?.showKind === "live";
+  const liveIndex = Math.min(state?.index || 0, Math.max(0, lineup.length - 1));
+  const liveAward = showLive ? lineup[liveIndex] || null : null;
+  const liveResult = liveAward
+    ? bundle.results.find((row) => row.award_id === liveAward.uid) || null
+    : null;
+  const liveReveal =
+    showLive && state?.phase === "results"
+      ? Math.min(REVEAL_FILL_MS, phaseElapsedMs(state, now + offset.current))
+      : null;
+  const revealDone = liveReveal !== null && liveReveal >= REVEAL_FILL_MS;
 
   useEffect(() => {
-    if (booted.current) return;
-    booted.current = true;
-    if (start === "rehearsal" || start === "live") {
-      startShow(start);
-      return;
-    }
-    try {
-      const raw = window.localStorage.getItem(STORE_KEY);
-      if (!raw) return;
-      const saved = JSON.parse(raw);
-      if (!saved?.show) return;
-      // A show saved by an older phase order resumes at the question.
-      const restored = PHASE_KEY[saved.phase] ? saved.phase : "question";
-      const resume = restored === "results" ? Number(saved.revealMs) || 0 : 0;
-      elapsedRef.current = Math.max(0, Math.min(resume, REVEAL_FILL_MS));
-      setRevealMs(elapsedRef.current);
-      setShow(saved.show);
-      setIndex(saved.index || 0);
-      setPhase(restored);
-      setPaused(!!saved.paused);
-    } catch {
-      // nothing saved
-    }
-  }, [start, startShow]);
-
-  useEffect(() => {
-    saveState();
-  }, [saveState]);
-
-  // The stocking fill runs on wall-clock time, so pausing, resuming and a
-  // projector refresh all continue from the exact same point.
-  useEffect(() => {
-    if (!show) return;
-    if (phase !== "results") {
-      elapsedRef.current = 0;
-      setRevealMs(0);
-      return;
-    }
-    if (paused) return;
-
-    anchorRef.current = Date.now() - Math.min(elapsedRef.current, REVEAL_FILL_MS);
-    let frame = 0;
-    let lastSaved = elapsedRef.current;
-    const tick = () => {
-      const value = Date.now() - anchorRef.current;
-      elapsedRef.current = value;
-      setRevealMs(value);
-      if (value - lastSaved > 600) {
-        lastSaved = value;
-        saveState();
-      }
-      if (value < REVEAL_FILL_MS) frame = requestAnimationFrame(tick);
-    };
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
-  }, [show, phase, paused, index, saveState]);
-
-  // The shared reveal moment: every stocking has settled on the saved counts.
-  const fillDone = phase === "results" && revealMs >= REVEAL_FILL_MS;
-
-  useEffect(() => {
-    if (!fillDone || !show || muted || !settings.winner_sound_url) return;
+    if (!revealDone || !settings.winner_sound_url) return;
+    const key = `${liveAward?.uid || ""}-${state?.snapshotId || ""}`;
+    if (soundKey.current === key) return;
+    soundKey.current = key;
     const cue = new Audio(settings.winner_sound_url);
-    cue.volume = Math.min(1, Math.max(0, settings.winner_volume / 100));
+    cue.volume = Math.min(1, Math.max(0, (settings.winner_volume ?? 70) / 100));
     cue.play().catch(() => {});
-  }, [fillDone, index, show, muted, settings.winner_sound_url, settings.winner_volume]);
+  }, [
+    revealDone,
+    liveAward?.uid,
+    state?.snapshotId,
+    settings.winner_sound_url,
+    settings.winner_volume,
+  ]);
 
   useEffect(() => {
-    const video = videoRef.current;
-    if (!video) return;
-    if (paused) video.pause();
-    else if (phase === "results" || phase === "applause") video.play().catch(() => {});
-  }, [phase, paused, index]);
-
-  useEffect(() => {
-    const wake = () => {
-      setControlsVisible(true);
-      clearTimeout(hideTimer.current);
-      if (show) hideTimer.current = setTimeout(() => setControlsVisible(false), 3200);
-    };
     const onKey = (event) => {
-      wake();
-      if (!show) return;
+      if (event.key === "f" || event.key === "F") {
+        if (document.fullscreenElement) document.exitFullscreen?.();
+        else document.documentElement.requestFullscreen?.().catch(() => {});
+      }
+      if (!rehearsal) return;
       if (event.code === "Space") {
         event.preventDefault();
-        setPaused((value) => !value);
+        togglePause();
       }
       if (event.key === "ArrowRight") advance();
-      if (event.key === "ArrowLeft") back();
+      if (event.key === "ArrowLeft") step(-1);
+      if (event.key === "Escape") setRehearsal(null);
     };
-    window.addEventListener("mousemove", wake);
     window.addEventListener("keydown", onKey);
-    wake();
-    return () => {
-      clearTimeout(hideTimer.current);
-      window.removeEventListener("mousemove", wake);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [show, advance, back]);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [rehearsal, togglePause, advance, step]);
 
-  useEffect(() => {
-    const onChange = () => setIsFullscreen(!!document.fullscreenElement);
-    document.addEventListener("fullscreenchange", onChange);
-    return () => document.removeEventListener("fullscreenchange", onChange);
-  }, []);
+  const accent = settings?.accent_color || "#c9a45f";
 
-  const toggleFullscreen = () => {
-    if (document.fullscreenElement) document.exitFullscreen?.();
-    else document.documentElement.requestFullscreen?.().catch(() => {});
-  };
+  /* --------------------------------------------------------------- render */
 
-  const hostAction = async (kind) => {
-    setBusy(true);
-    try {
-      if (kind === "open") {
-        await openFn();
-        setVotingStatus("open");
-      } else {
-        const outcome = await closeFn();
-        setVotingStatus("closed");
-        toast.success(`${outcome.ballots} ballots counted.`);
-      }
-    } catch {
-      toast.error("Sign in as an admin to run voting from here.");
-    } finally {
-      setBusy(false);
-    }
-  };
+  if (rehearsal) {
+    const award = practice.awards[rehearsal.index];
+    const result = practice.results.find((row) => row.award_id === award?.uid) || null;
+    const revealMs =
+      rehearsal.phase === "results"
+        ? rehearsal.paused
+          ? rehearsal.revealMs
+          : Math.min(REVEAL_FILL_MS, Math.max(0, now - rehearsal.startedAt))
+        : null;
+    const onResults = rehearsal.phase === "results";
+    const before = practice.awards.slice(0, rehearsal.index).filter((item) => !item.is_bonus).length;
 
-  const award = lineup[index] || null;
-  // Music runs on the shared clock, so the projector only mutes it here.
-  useEffect(() => {
-    music.setMuted(muted);
-  }, [muted]);
+    return (
+      <div className="relative h-full w-full bg-black">
+        <CeremonyStage
+          settings={settings}
+          template={templates[onResults ? "results" : "question"]}
+          phase={rehearsal.phase}
+          question={award?.question || ""}
+          nominees={award?.nominees || []}
+          result={result}
+          lights={onResults && !award?.is_bonus ? before + 1 : before}
+          star={onResults && !!award?.is_bonus}
+          showTree={!!settings.tree_enabled}
+          videoKey={`rehearsal-${rehearsal.index}`}
+          assets={bundle.assets}
+          revealMs={revealMs}
+          revealSeed={`rehearsal-${award?.uid || "award"}`}
+        />
+        <RehearsalBar
+          index={rehearsal.index}
+          total={practice.awards.length}
+          phase={rehearsal.phase}
+          paused={rehearsal.paused}
+          mode={settings.mode}
+          accent={accent}
+          onPrev={() => step(-1)}
+          onNext={advance}
+          onPause={togglePause}
+          onStop={() => setRehearsal(null)}
+        />
+      </div>
+    );
+  }
 
-  const awardResult = results.find((row) => row.award_id === award?.uid) || null;
-
-  const onResults = phase === "results" || phase === "applause";
-  const regularBefore = lineup.slice(0, index).filter((item) => !item.is_bonus).length;
-  const lights = onResults && !award?.is_bonus ? regularBefore + 1 : regularBefore;
-  const star = onResults && !!award?.is_bonus;
-  const template = templates[PHASE_KEY[phase] || "question"];
+  if (showLive && liveAward) {
+    const onResults = state.phase === "results";
+    const before = lineup.slice(0, liveIndex).filter((item) => !item.is_bonus).length;
+    return (
+      <div className="relative h-full w-full bg-black">
+        <CeremonyStage
+          settings={settings}
+          template={templates[onResults ? "results" : "question"]}
+          phase={state.phase}
+          question={liveAward.question || ""}
+          nominees={liveAward.nominees || []}
+          result={liveResult}
+          lights={onResults && !liveAward.is_bonus ? before + 1 : before}
+          star={onResults && !!liveAward.is_bonus}
+          showTree={!!settings.tree_enabled}
+          videoKey={`live-${liveAward.uid}`}
+          assets={bundle.assets}
+          revealMs={liveReveal}
+          revealSeed={`${liveAward.uid}-${state.snapshotId || "live"}`}
+        />
+        {state.paused ? (
+          <div className="absolute right-4 top-4 rounded-full border border-white/20 bg-black/60 px-3 py-1 text-[10px] uppercase tracking-[0.2em] text-white/60">
+            Paused
+          </div>
+        ) : null}
+      </div>
+    );
+  }
 
   return (
     <div className="relative h-full w-full bg-black">
-      {show ? (
-        <CeremonyStage
-          settings={settings}
-          template={template}
-          phase={phase}
-          question={award?.question || ""}
-          nominees={award?.nominees || []}
-          result={awardResult}
-          lights={lights}
-          star={star}
-          showTree={!!settings.tree_enabled}
-          videoKey={`${show}-${index}`}
-          videoRef={videoRef}
-          assets={bundle.assets}
-          revealMs={phase === "results" ? revealMs : null}
-          revealSeed={`${award?.uid || "award"}-${awardResult?.snapshot_id || "local"}`}
-        />
-      ) : (
-        <EventStage settings={settings} variant="projector" />
-      )}
+      <EventStage settings={settings} variant="projector" />
+      <LiveJoinFeed
+        participants={live.participants || 0}
+        recentJoins={live.recentJoins || []}
+        enabled={state?.welcomeMessages !== false}
+        accent={accent}
+      />
+    </div>
+  );
+}
 
-      {show ? (
-        controlsVisible ? (
-          <ShowControls
-            kind={show}
-            phase={phase}
-            index={index}
-            lineup={lineup}
-            paused={paused}
-            muted={muted}
-            isFullscreen={isFullscreen}
-            onPrev={back}
-            onNext={advance}
-            onTogglePause={() => setPaused((value) => !value)}
-            onToggleMute={() => setMuted((value) => !value)}
-            onJump={jump}
-            onStop={() => setShow(null)}
-            onFullscreen={toggleFullscreen}
-          />
-        ) : null
-      ) : (
-        <WaitingBar
-          votingStatus={votingStatus}
-          busy={busy}
-          onStartRehearsal={() => startShow("rehearsal")}
-          onStartLive={() => startShow("live")}
-          onOpenVoting={() => hostAction("open")}
-          onCloseVoting={() => hostAction("close")}
-        />
-      )}
+function RehearsalBar({ index, total, phase, paused, mode, accent, onPrev, onNext, onPause, onStop }) {
+  const button =
+    "rounded-full border border-white/20 px-4 py-1.5 text-[10px] uppercase tracking-[0.16em] text-white/70 transition hover:text-white";
+  return (
+    <div className="absolute inset-x-0 bottom-0 z-30 flex flex-wrap items-center justify-center gap-2 border-t border-white/10 bg-black/70 px-4 py-2.5 backdrop-blur">
+      <span
+        className="rounded-full px-3 py-1 text-[10px] font-semibold uppercase tracking-[0.2em]"
+        style={{ background: accent, color: "#12241b" }}
+      >
+        Rehearsal
+      </span>
+      <span className="text-[11px] text-white/50">
+        {index + 1} / {total} · {phase === "results" ? "results" : "question"} ·{" "}
+        {mode === "timer" ? "auto" : "manual"}
+        {paused ? " · paused" : ""}
+      </span>
+      <button type="button" onClick={onPrev} className={button}>
+        Back
+      </button>
+      <button type="button" onClick={onPause} className={button}>
+        {paused ? "Resume" : "Pause"}
+      </button>
+      <button type="button" onClick={onNext} className={button}>
+        Next
+      </button>
+      <button type="button" onClick={onStop} className={button}>
+        End rehearsal
+      </button>
     </div>
   );
 }

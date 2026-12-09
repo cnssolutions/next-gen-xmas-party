@@ -7,7 +7,7 @@ import { getCeremonyBundle } from "@/lib/show-fns";
 
 export const Route = createFileRoute("/projector")({
   validateSearch: (search) => ({
-    start: search?.start === "live" || search?.start === "rehearsal" ? search.start : undefined,
+    start: search?.start === "rehearsal" ? "rehearsal" : undefined,
   }),
   loader: () => getCeremonyBundle(),
   head: () => ({ meta: [{ title: "Projector | Next Gen Xmas Party" }] }),

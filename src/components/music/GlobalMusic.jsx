@@ -4,6 +4,7 @@ import { Volume2 } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 import { normalizeSettings } from "@/lib/eventSettings";
 import { getServerTime } from "@/lib/server-fns";
+import { getShowState } from "@/lib/show-fns";
 import * as music from "@/lib/musicSync";
 
 /**
@@ -16,6 +17,7 @@ export default function GlobalMusic() {
   const [settings, setSettings] = useState(null);
   const [state, setState] = useState(music.getState());
   const serverTime = useServerFn(getServerTime);
+  const loadShow = useServerFn(getShowState);
 
   useEffect(() => music.subscribe(setState), []);
 
@@ -27,6 +29,29 @@ export default function GlobalMusic() {
       })
       .catch(() => {});
   }, [serverTime]);
+
+  // The host's mute button silences every screen without stopping the track.
+  useEffect(() => {
+    let alive = true;
+    const sync = async () => {
+      try {
+        const result = await loadShow();
+        if (!alive || !result) return;
+        if (Number.isFinite(result.serverNow)) {
+          music.setClockOffset(result.serverNow - Date.now());
+        }
+        music.setMuted(!!result.state?.musicMuted);
+      } catch {
+        // the next poll retries
+      }
+    };
+    sync();
+    const id = window.setInterval(sync, 8000);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, [loadShow]);
 
   useEffect(() => {
     let alive = true;

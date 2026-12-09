@@ -1,0 +1,333 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Link } from "@tanstack/react-router";
+import { useServerFn } from "@tanstack/react-start";
+import { toast } from "sonner";
+import { getHostSummary, hostAction } from "@/lib/show-fns";
+import { getEventSettings } from "@/lib/server-fns";
+import { phaseElapsedMs } from "@/lib/showState";
+import { phaseSeconds } from "@/lib/eventSettings";
+
+const BTN =
+  "rounded-xl px-4 py-3 text-xs font-semibold uppercase tracking-[0.14em] transition disabled:opacity-40";
+const SOFT =
+  "rounded-xl border border-white/15 bg-white/[0.04] px-4 py-3 text-xs uppercase tracking-[0.14em] text-white/70 transition hover:text-white disabled:opacity-40";
+const GOLD = "bg-[#c9a45f] text-[#12241b] hover:brightness-105";
+
+export default function HostConsole() {
+  const summaryFn = useServerFn(getHostSummary);
+  const settingsFn = useServerFn(getEventSettings);
+  const act = useServerFn(hostAction);
+
+  const [summary, setSummary] = useState(null);
+  const [settings, setSettings] = useState(null);
+  const [busy, setBusy] = useState("");
+  const [lastOk, setLastOk] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
+  const offset = useRef(0);
+  const firing = useRef(0);
+
+  const refresh = useCallback(async () => {
+    try {
+      const result = await summaryFn();
+      offset.current = (result.serverNow || Date.now()) - Date.now();
+      setSummary(result);
+      setLastOk(Date.now());
+    } catch {
+      // the header shows the stale connection
+    }
+  }, [summaryFn]);
+
+  useEffect(() => {
+    refresh();
+    settingsFn().then((result) => setSettings(result.settings)).catch(() => {});
+    const poll = window.setInterval(refresh, 2000);
+    const tick = window.setInterval(() => setNow(Date.now()), 500);
+    return () => {
+      window.clearInterval(poll);
+      window.clearInterval(tick);
+    };
+  }, [refresh, settingsFn]);
+
+  const run = useCallback(
+    async (action, value) => {
+      if (action === "end" && !window.confirm("End the show on the projector?")) return;
+      if (
+        action === "clear_event" &&
+        !window.confirm("Clear every ballot, participant and result? This cannot be undone.")
+      )
+        return;
+      setBusy(action);
+      try {
+        const result = await act({ data: { action, value } });
+        if (result?.ok === false) {
+          toast.error(
+            result.reason === "no_awards" ? "Add questions in Admin first." : "That did not work.",
+          );
+        } else if (result?.message) {
+          toast.success(result.message);
+        }
+        await refresh();
+      } catch {
+        toast.error("No answer from the server. Check the connection and tap again.");
+      } finally {
+        setBusy("");
+      }
+    },
+    [act, refresh],
+  );
+
+  const state = summary?.state;
+  const auto = settings?.mode === "timer";
+
+  /* Auto mode: the host page advances the ceremony on the saved timings. */
+  useEffect(() => {
+    if (!state || !settings || !auto || state.paused || state.showKind !== "live") return;
+    if (busy) return;
+    if (Date.now() - firing.current < 4000) return;
+    const elapsed = phaseElapsedMs(state, now + offset.current);
+    const total = phaseSeconds(settings, state.phase) * 1000;
+
+    if (state.phase === "question" && elapsed >= total) {
+      if (state.votingStatus === "open") {
+        firing.current = Date.now();
+        run("close_voting");
+      } else if (state.votingMode === "pre" && state.votingStatus === "closed") {
+        firing.current = Date.now();
+        run("reveal");
+      }
+    } else if (state.phase === "results" && elapsed >= total) {
+      firing.current = Date.now();
+      run("next");
+    }
+  }, [state, settings, auto, busy, now, run]);
+
+  const connected = Date.now() - lastOk < 8000;
+  const counts = summary?.counts || { joined: 0, complete: 0, current: 0 };
+  const lineup = summary?.lineup || [];
+  const index = state?.index || 0;
+  const current = lineup[Math.min(index, Math.max(0, lineup.length - 1))];
+
+  return (
+    <main className="min-h-screen bg-[#08130f] px-4 pb-16 pt-4 text-[#f7efdd]">
+      <div className="mx-auto max-w-2xl">
+        <header className="flex items-center justify-between gap-3">
+          <div>
+            <p className="text-[10px] uppercase tracking-[0.28em] text-[#c9a45f]">Next Gen Xmas Party</p>
+            <h1 className="font-heading text-xl">Host controls</h1>
+          </div>
+          <div className="flex items-center gap-2 text-[10px] uppercase tracking-[0.14em]">
+            <span
+              className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 ${
+                connected ? "bg-emerald-400/15 text-emerald-300" : "bg-red-400/15 text-red-300"
+              }`}
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-current" />
+              {connected ? "Live" : "Reconnecting"}
+            </span>
+          </div>
+        </header>
+
+        <section className="mt-4 grid grid-cols-2 gap-2 text-xs">
+          <Chip label="Joining" value={state?.joiningOpen ? "Open" : "Closed"} good={state?.joiningOpen} />
+          <Chip
+            label="Voting"
+            value={state?.votingStatus === "open" ? "Open" : state?.votingStatus === "closed" ? "Closed" : "Not open"}
+            good={state?.votingStatus === "open"}
+          />
+          <Chip label="Guests joined" value={String(counts.joined)} />
+          <Chip
+            label={state?.votingMode === "pre" ? "Ballots in" : "Votes this question"}
+            value={String(state?.votingMode === "pre" ? counts.complete : counts.current)}
+          />
+          <Chip label="Mode" value={state?.votingMode === "pre" ? "Pre-voting" : "Live voting"} />
+          <Chip
+            label="Music"
+            value={state?.musicMuted ? "Muted" : "Playing"}
+            good={!state?.musicMuted}
+          />
+        </section>
+
+        <section className="mt-4 rounded-2xl border border-white/10 bg-white/[0.03] p-4">
+          <p className="text-[10px] uppercase tracking-[0.2em] text-white/40">Now</p>
+          <p className="mt-1 text-sm leading-snug">
+            {state?.showKind === "live"
+              ? `${index + 1} of ${lineup.length}: ${current?.question || "No question"}`
+              : "Waiting on the welcome screen"}
+          </p>
+          <p className="mt-1 text-[11px] text-white/40">
+            {state?.showKind === "live"
+              ? `${state.phase === "results" ? "Results reveal" : "Question"} · ${
+                  state.paused ? "paused" : auto ? "auto" : "manual"
+                }`
+              : auto
+                ? "Auto mode drives the show once you start it"
+                : "Manual mode: you press each step"}
+          </p>
+        </section>
+
+        <section className="mt-4 space-y-2">
+          <div className="grid grid-cols-2 gap-2">
+            {state?.showKind === "live" ? (
+              <button type="button" onClick={() => run("end")} disabled={!!busy} className={`${BTN} ${SOFT}`}>
+                End show
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => run("start_live")}
+                disabled={!!busy}
+                className={`${BTN} ${GOLD}`}
+              >
+                Start live show
+              </button>
+            )}
+
+            {state?.votingStatus === "open" ? (
+              <button
+                type="button"
+                onClick={() => run("close_voting")}
+                disabled={!!busy}
+                className={`${BTN} ${GOLD}`}
+              >
+                Close voting
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => run("open_voting")}
+                disabled={!!busy}
+                className={`${BTN} ${GOLD}`}
+              >
+                {state?.votingMode === "pre" ? "Open pre-voting" : "Open voting"}
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-3 gap-2">
+            <button type="button" onClick={() => run("back")} disabled={!!busy} className={`${BTN} ${SOFT}`}>
+              Back
+            </button>
+            <button
+              type="button"
+              onClick={() => run(state?.paused ? "resume" : "pause")}
+              disabled={!!busy}
+              className={`${BTN} ${SOFT}`}
+            >
+              {state?.paused ? "Resume" : "Pause"}
+            </button>
+            <button type="button" onClick={() => run("next")} disabled={!!busy} className={`${BTN} ${SOFT}`}>
+              Next
+            </button>
+          </div>
+
+          {state?.votingMode === "pre" && state?.votingStatus === "closed" ? (
+            <button
+              type="button"
+              onClick={() => run("reveal")}
+              disabled={!!busy}
+              className={`${BTN} ${GOLD} w-full`}
+            >
+              Reveal these results
+            </button>
+          ) : null}
+
+          <button
+            type="button"
+            onClick={() => run("set_music_muted", !state?.musicMuted)}
+            disabled={!!busy}
+            className={`${BTN} w-full ${state?.musicMuted ? GOLD : SOFT}`}
+          >
+            {state?.musicMuted ? "Unmute music" : "Mute music"}
+          </button>
+        </section>
+
+        <section className="mt-4 rounded-2xl border border-white/10 bg-white/[0.03] p-4">
+          <p className="text-[10px] uppercase tracking-[0.2em] text-white/40">Guest access</p>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => run("set_joining", !state?.joiningOpen)}
+              disabled={!!busy}
+              className={`${BTN} ${SOFT}`}
+            >
+              {state?.joiningOpen ? "Close new joins" : "Allow new joins"}
+            </button>
+            <button
+              type="button"
+              onClick={() => run("set_voting_mode", state?.votingMode === "pre" ? "live" : "pre")}
+              disabled={!!busy}
+              className={`${BTN} ${SOFT}`}
+            >
+              Use {state?.votingMode === "pre" ? "live voting" : "pre-voting"}
+            </button>
+            <button
+              type="button"
+              onClick={() => run("set_welcome_messages", !state?.welcomeMessages)}
+              disabled={!!busy}
+              className={`${BTN} ${SOFT}`}
+            >
+              Welcome messages: {state?.welcomeMessages ? "on" : "off"}
+            </button>
+            <Link to="/admin" className={`${BTN} ${SOFT} text-center`}>
+              Admin
+            </Link>
+          </div>
+        </section>
+
+        <section className="mt-4 rounded-2xl border border-white/10 bg-white/[0.03] p-4">
+          <div className="flex items-center justify-between">
+            <p className="text-[10px] uppercase tracking-[0.2em] text-white/40">
+              Guests ({counts.joined})
+            </p>
+            <p className="text-[10px] uppercase tracking-[0.14em] text-white/30">
+              Names only, never votes
+            </p>
+          </div>
+          <div className="mt-2 max-h-64 space-y-1.5 overflow-y-auto">
+            {(summary?.participants || []).length ? (
+              summary.participants.map((person) => (
+                <div
+                  key={person.id}
+                  className="flex items-center justify-between rounded-lg border border-white/8 bg-white/[0.02] px-3 py-2 text-sm"
+                >
+                  <span className="truncate">{person.name}</span>
+                  <span className="text-[10px] uppercase tracking-[0.14em] text-white/40">
+                    {person.status === "submitted"
+                      ? "Submitted"
+                      : person.status === "draft"
+                        ? "In progress"
+                        : "Not started"}
+                  </span>
+                </div>
+              ))
+            ) : (
+              <p className="py-3 text-center text-xs text-white/35">No one has joined yet.</p>
+            )}
+          </div>
+        </section>
+
+        <p className="mt-5 text-center text-[11px] text-white/30">
+          Keep this page open on your phone.{" "}
+          <Link to="/projector" target="_blank" className="underline">
+            Projector
+          </Link>
+        </p>
+      </div>
+    </main>
+  );
+}
+
+function Chip({ label, value, good }) {
+  return (
+    <div className="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2">
+      <p className="text-[9px] uppercase tracking-[0.16em] text-white/35">{label}</p>
+      <p
+        className={`mt-0.5 text-sm ${
+          good === undefined ? "text-white/80" : good ? "text-emerald-300" : "text-amber-300"
+        }`}
+      >
+        {value}
+      </p>
+    </div>
+  );
+}

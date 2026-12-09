@@ -4,9 +4,11 @@ import { z } from "zod";
 import { requireUser } from "@/lib/auth-middleware";
 import { normalizeSettings, DEFAULT_SETTINGS } from "@/lib/eventSettings";
 import { newId, rows, sortAwards, sortResults, voteShares } from "@/lib/awards";
+import { phaseElapsedMs, showLineup } from "@/lib/showState";
 
 const STATE_KEY = "live";
 const SETTINGS_KEY = "main";
+const SIM = "sim";
 
 function assertAdmin(context) {
   if (context.user?.role !== "admin") {
@@ -30,14 +32,47 @@ async function readState(base44) {
   return list[0] || null;
 }
 
+const STATE_DEFAULTS = {
+  key: STATE_KEY,
+  voting_status: "waiting",
+  voting_mode: "live",
+  joining_open: true,
+  welcome_messages: true,
+  show_kind: "",
+  phase: "question",
+  index: 0,
+  current_award_uid: "",
+  paused: false,
+  phase_started_at: 0,
+  phase_offset_ms: 0,
+  music_muted: false,
+  snapshot_id: "",
+};
+
 async function ensureState(base44) {
   const found = await readState(base44);
   if (found) return found;
-  return base44.entities.ShowState.create({
-    key: STATE_KEY,
-    voting_status: "waiting",
-    snapshot_id: "",
-  });
+  return base44.entities.ShowState.create(STATE_DEFAULTS);
+}
+
+/** The show state as every screen sees it. No ballots, no names, no picks. */
+function toPublicState(record) {
+  const s = { ...STATE_DEFAULTS, ...(record || {}) };
+  return {
+    votingStatus: ["waiting", "open", "closed"].includes(s.voting_status) ? s.voting_status : "waiting",
+    votingMode: s.voting_mode === "pre" ? "pre" : "live",
+    joiningOpen: s.joining_open !== false,
+    welcomeMessages: s.welcome_messages !== false,
+    showKind: s.show_kind === "live" ? "live" : "",
+    phase: s.phase === "results" ? "results" : "question",
+    index: Number(s.index) || 0,
+    currentAwardUid: s.current_award_uid || "",
+    paused: !!s.paused,
+    phaseStartedAt: Number(s.phase_started_at) || 0,
+    phaseOffsetMs: Number(s.phase_offset_ms) || 0,
+    snapshotId: s.snapshot_id || "",
+    musicMuted: !!s.music_muted,
+  };
 }
 
 async function readAwards(base44) {
@@ -48,9 +83,29 @@ async function readResults(base44) {
   return sortResults(await listAll(base44, "AwardResult", {}, 200));
 }
 
+const LIVE_QUERY = { namespace: { $ne: SIM } };
+
+async function findParticipant(base44, browserKey) {
+  if (!browserKey) return null;
+  const list = await listAll(base44, "Participant", { ...LIVE_QUERY, browser_key: browserKey }, 3);
+  return list[0] || null;
+}
+
+async function findBallot(base44, browserKey) {
+  if (!browserKey) return null;
+  const list = await listAll(base44, "Ballot", { ...LIVE_QUERY, browser_key: browserKey }, 3);
+  return list[0] || null;
+}
+
+const publicAward = (award) => ({
+  uid: award.uid,
+  question: award.question,
+  nominees: (award.nominees || []).map((nominee) => ({ id: nominee.id, name: nominee.name })),
+});
+
 /* ------------------------------------------------------------ public bundle */
 
-/** Everything the projector and the admin preview need, in one round trip. */
+/** Everything the projector and the guest page need, in one round trip. */
 export const getCeremonyBundle = createServerFn({ method: "GET" }).handler(async ({ context }) => {
   const base44 = context.getBase44().asServiceRole;
   const [settings, awards, templates, assets, results, state] = await Promise.all([
@@ -63,47 +118,113 @@ export const getCeremonyBundle = createServerFn({ method: "GET" }).handler(async
   ]);
   return {
     settings,
-    awards: awards.filter((award) => award.enabled !== false),
+    awards: showLineup(awards),
     templates,
     assets,
     results,
-    votingStatus: state?.voting_status || "waiting",
-    snapshotId: state?.snapshot_id || "",
+    state: toPublicState(state),
+  };
+});
+
+/** The light poll every screen runs: show state plus the two live counters. */
+export const getShowState = createServerFn({ method: "GET" }).handler(async ({ context }) => {
+  const base44 = context.getBase44().asServiceRole;
+  const state = await readState(base44);
+  const pub = toPublicState(state);
+
+  const [participants, complete, recent] = await Promise.all([
+    base44.entities.Participant.count(LIVE_QUERY),
+    base44.entities.Ballot.count({ ...LIVE_QUERY, status: "submitted" }),
+    pub.welcomeMessages
+      ? base44.entities.Participant.filter(LIVE_QUERY, { sort: "-joined_at", limit: 4 })
+      : Promise.resolve([]),
+  ]);
+
+  return {
+    state: pub,
+    participants: participants || 0,
+    ballots: complete || 0,
+    recentJoins: rows(recent).map((row) => ({
+      id: row.id,
+      name: row.display_name || "A guest",
+      at: row.joined_at || "",
+    })),
+    serverNow: Date.now(),
   };
 });
 
 /* ---------------------------------------------------------------- guest side */
+
+export const joinEvent = createServerFn({ method: "POST" })
+  .validator(
+    z.object({
+      browser_key: z.string().min(6).max(80),
+      display_name: z.string().trim().min(2).max(24),
+    }),
+  )
+  .handler(async ({ data, context }) => {
+    const base44 = context.getBase44().asServiceRole;
+    const pub = toPublicState(await readState(base44));
+    const existing = await findParticipant(base44, data.browser_key);
+    const now = new Date().toISOString();
+
+    if (existing) {
+      await base44.entities.Participant.update(existing.id, {
+        display_name: data.display_name,
+        last_seen: now,
+      });
+      return { ok: true, name: data.display_name, returning: true };
+    }
+
+    if (!pub.joiningOpen) return { ok: false, reason: "closed" };
+
+    await base44.entities.Participant.create({
+      browser_key: data.browser_key,
+      display_name: data.display_name,
+      namespace: "live",
+      joined_at: now,
+      last_seen: now,
+    });
+    return { ok: true, name: data.display_name, joined: true };
+  });
 
 export const getGuestContext = createServerFn({ method: "GET" })
   .validator(z.object({ browser_key: z.string().max(80) }))
   .handler(async ({ data, context }) => {
     const base44 = context.getBase44().asServiceRole;
     const state = await readState(base44);
-    const votingStatus = state?.voting_status || "waiting";
+    const pub = toPublicState(state);
+    const participant = await findParticipant(base44, data.browser_key);
+    const ballot = participant ? await findBallot(base44, data.browser_key) : null;
+    const picks = new Map((ballot?.picks || []).map((pick) => [pick.award_id, pick.nominee_id]));
 
-    let submitted = false;
-    if (data.browser_key) {
-      const mine = await listAll(
-        base44,
-        "Ballot",
-        { browser_key: data.browser_key, status: "submitted" },
-        5,
-      );
-      submitted = mine.length > 0;
-    }
-
+    let currentAward = null;
     let awards = [];
-    if (votingStatus === "open") {
-      awards = (await readAwards(base44))
-        .filter((award) => award.enabled !== false)
-        .map((award) => ({
-          uid: award.uid,
-          question: award.question,
-          nominees: (award.nominees || []).map((n) => ({ id: n.id, name: n.name })),
-        }));
+    if (participant && pub.votingStatus === "open") {
+      const lineup = showLineup(await readAwards(base44));
+      if (pub.votingMode === "live") {
+        if (pub.phase === "question") {
+          const award = lineup.find((item) => item.uid === pub.currentAwardUid) || lineup[pub.index];
+          currentAward = award ? publicAward(award) : null;
+        }
+      } else {
+        awards = lineup.map(publicAward);
+      }
     }
 
-    return { votingStatus, submitted, awards };
+    return {
+      joined: !!participant,
+      name: participant?.display_name || "",
+      joiningOpen: pub.joiningOpen,
+      votingStatus: pub.votingStatus,
+      votingMode: pub.votingMode,
+      phase: pub.phase,
+      currentAward,
+      myPick: currentAward ? picks.get(currentAward.uid) || "" : "",
+      awards,
+      myPicks: Object.fromEntries(picks),
+      ballotStatus: ballot?.status || "none",
+    };
   });
 
 export const submitBallot = createServerFn({ method: "POST" })
@@ -113,145 +234,451 @@ export const submitBallot = createServerFn({ method: "POST" })
       picks: z
         .array(z.object({ award_id: z.string().max(80), nominee_id: z.string().max(80) }))
         .max(80),
+      final: z.boolean().optional(),
     }),
   )
   .handler(async ({ data, context }) => {
     const base44 = context.getBase44().asServiceRole;
-    const state = await readState(base44);
-    if ((state?.voting_status || "waiting") !== "open") {
-      return { ok: false, reason: "closed" };
-    }
+    const pub = toPublicState(await readState(base44));
+    if (pub.votingStatus !== "open") return { ok: false, reason: "closed" };
 
-    const existing = await listAll(
-      base44,
-      "Ballot",
-      { browser_key: data.browser_key, status: "submitted" },
-      5,
-    );
-    if (existing.length) return { ok: true, duplicate: true };
+    const participant = await findParticipant(base44, data.browser_key);
+    if (!participant) return { ok: false, reason: "join" };
 
-    const awards = (await readAwards(base44)).filter((award) => award.enabled !== false);
+    const lineup = showLineup(await readAwards(base44));
     const allowed = new Map(
-      awards.map((award) => [
+      lineup.map((award) => [
         award.uid,
         new Set((award.nominees || []).map((nominee) => nominee.id)),
       ]),
     );
 
-    const seen = new Set();
-    const picks = [];
+    const ballot = await findBallot(base44, data.browser_key);
+    const merged = new Map((ballot?.picks || []).map((pick) => [pick.award_id, pick.nominee_id]));
+    const liveAwardUid =
+      pub.currentAwardUid || lineup[pub.index]?.uid || "";
+
+    let accepted = 0;
     for (const pick of data.picks) {
-      if (seen.has(pick.award_id)) continue;
       const nominees = allowed.get(pick.award_id);
       if (!nominees || !nominees.has(pick.nominee_id)) continue;
-      seen.add(pick.award_id);
-      picks.push({ award_id: pick.award_id, nominee_id: pick.nominee_id });
+      if (pub.votingMode === "live") {
+        if (pub.phase !== "question") continue;
+        if (pick.award_id !== liveAwardUid) continue;
+      }
+      merged.set(pick.award_id, pick.nominee_id);
+      accepted += 1;
     }
 
-    if (!picks.length) return { ok: false, reason: "empty" };
+    if (!accepted && !ballot) return { ok: false, reason: "empty" };
 
-    await base44.entities.Ballot.create({
+    const picks = [...merged].map(([award_id, nominee_id]) => ({ award_id, nominee_id }));
+    const status = pub.votingMode === "live" ? "submitted" : data.final ? "submitted" : "draft";
+    const payload = {
       browser_key: data.browser_key,
-      status: "submitted",
-      submitted_at: new Date().toISOString(),
+      namespace: "live",
+      mode: pub.votingMode,
       picks,
-    });
+      status,
+      submitted_at: new Date().toISOString(),
+    };
 
-    return { ok: true, count: picks.length };
+    if (ballot) await base44.entities.Ballot.update(ballot.id, payload);
+    else await base44.entities.Ballot.create(payload);
+
+    return { ok: true, count: picks.length, status };
   });
+
+/* -------------------------------------------------------------- tally logic */
+
+async function countPicks(base44, onlySubmitted) {
+  const ballots = await listAll(base44, "Ballot", LIVE_QUERY, 3000);
+  const counts = new Map();
+  for (const ballot of ballots) {
+    if (onlySubmitted && ballot.status !== "submitted") continue;
+    for (const pick of ballot.picks || []) {
+      if (!pick?.award_id || !pick?.nominee_id) continue;
+      const key = `${pick.award_id}::${pick.nominee_id}`;
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+  }
+  return counts;
+}
+
+function resultRows(awards, counts, snapshotId) {
+  return awards.map((award, index) => {
+    const nominees = voteShares(
+      (award.nominees || []).map((nominee) => ({
+        id: nominee.id,
+        name: nominee.name,
+        votes: counts.get(`${award.uid}::${nominee.id}`) || 0,
+      })),
+    );
+    const total = nominees.reduce((sum, nominee) => sum + nominee.votes, 0);
+    const max = nominees.reduce((best, nominee) => Math.max(best, nominee.votes), 0);
+    const tie = total > 0 && nominees.filter((nominee) => nominee.votes === max).length > 1;
+    return {
+      snapshot_id: snapshotId,
+      award_id: award.uid,
+      order: index,
+      question: award.question,
+      results_title: award.results_title || award.question,
+      is_bonus: !!award.is_bonus,
+      total_votes: total,
+      tie,
+      nominees,
+    };
+  });
+}
 
 /* ---------------------------------------------------------------- host side */
 
 export const getHostSummary = createServerFn({ method: "GET" })
   .middleware([requireUser])
   .handler(async ({ context }) => {
+    assertAdmin(context);
     const base44 = context.getBase44().asServiceRole;
-    const [state, ballots, awards] = await Promise.all([
+    const [state, participants, ballots, awards, results] = await Promise.all([
       readState(base44),
-      listAll(base44, "Ballot", { status: "submitted" }, 2000),
+      listAll(base44, "Participant", LIVE_QUERY, 400),
+      listAll(base44, "Ballot", LIVE_QUERY, 3000),
       readAwards(base44),
+      readResults(base44),
     ]);
+    const pub = toPublicState(state);
+    const lineup = showLineup(awards);
+    const currentUid = pub.currentAwardUid || lineup[pub.index]?.uid || "";
+    const byKey = new Map(ballots.map((ballot) => [ballot.browser_key, ballot]));
+
     return {
-      votingStatus: state?.voting_status || "waiting",
-      snapshotId: state?.snapshot_id || "",
-      ballots: ballots.length,
-      awards: awards.filter((award) => award.enabled !== false).length,
+      state: pub,
+      serverNow: Date.now(),
+      counts: {
+        joined: participants.length,
+        complete: ballots.filter((ballot) => ballot.status === "submitted").length,
+        current: ballots.filter((ballot) =>
+          (ballot.picks || []).some((pick) => pick.award_id === currentUid),
+        ).length,
+      },
+      participants: participants
+        .slice()
+        .sort((a, b) => String(b.joined_at || "").localeCompare(String(a.joined_at || "")))
+        .map((person) => ({
+          id: person.id,
+          name: person.display_name || "Guest",
+          joinedAt: person.joined_at || "",
+          status: byKey.get(person.browser_key)?.status || "not_started",
+        })),
+      lineup: lineup.map((award) => ({
+        uid: award.uid,
+        question: award.question,
+        revealed: results.some((row) => row.award_id === award.uid),
+      })),
+      hasResults: results.length > 0,
     };
   });
 
-export const openVoting = createServerFn({ method: "POST" })
+export const hostAction = createServerFn({ method: "POST" })
   .middleware([requireUser])
-  .handler(async ({ context }) => {
+  .validator(
+    z.object({
+      action: z.enum([
+        "start_live",
+        "open_voting",
+        "close_voting",
+        "reveal",
+        "next",
+        "back",
+        "pause",
+        "resume",
+        "end",
+        "set_joining",
+        "set_voting_mode",
+        "set_welcome_messages",
+        "set_music_muted",
+        "clear_event",
+      ]),
+      value: z.union([z.boolean(), z.string(), z.number()]).optional(),
+    }),
+  )
+  .handler(async ({ data, context }) => {
     assertAdmin(context);
     const base44 = context.getBase44().asServiceRole;
     const state = await ensureState(base44);
-    await base44.entities.ShowState.update(state.id, {
-      key: STATE_KEY,
-      voting_status: "open",
-      snapshot_id: "",
-      closed_at: "",
-    });
-    return { votingStatus: "open" };
-  });
+    const current = toPublicState(state);
+    const now = Date.now();
+    const elapsed = phaseElapsedMs(current, now);
+    const awards = await readAwards(base44);
+    const lineup = showLineup(awards);
+    const patch = {};
+    let message = "";
 
-export const closeVoting = createServerFn({ method: "POST" })
-  .middleware([requireUser])
-  .handler(async ({ context }) => {
-    assertAdmin(context);
-    const base44 = context.getBase44().asServiceRole;
-
-    const [awards, ballots] = await Promise.all([
-      readAwards(base44),
-      listAll(base44, "Ballot", { status: "submitted" }, 2000),
-    ]);
-
-    const tally = new Map();
-    for (const ballot of ballots) {
-      for (const pick of ballot.picks || []) {
-        if (!pick?.award_id || !pick?.nominee_id) continue;
-        const key = `${pick.award_id}::${pick.nominee_id}`;
-        tally.set(key, (tally.get(key) || 0) + 1);
+    switch (data.action) {
+      case "start_live": {
+        if (!lineup.length) return { ok: false, reason: "no_awards" };
+        Object.assign(patch, {
+          show_kind: "live",
+          index: 0,
+          phase: "question",
+          paused: false,
+          phase_started_at: now,
+          phase_offset_ms: 0,
+          current_award_uid: lineup[0]?.uid || "",
+          voting_status: current.votingMode === "pre" ? "closed" : "waiting",
+        });
+        message = "Live ceremony started.";
+        break;
       }
+      case "open_voting": {
+        if (!lineup.length) return { ok: false, reason: "no_awards" };
+        if (current.votingMode === "live") {
+          const award = lineup[Math.min(current.index, lineup.length - 1)];
+          Object.assign(patch, {
+            voting_status: "open",
+            current_award_uid: award.uid,
+            phase: "question",
+            paused: false,
+            phase_started_at: now,
+            phase_offset_ms: 0,
+          });
+        } else {
+          Object.assign(patch, { voting_status: "open" });
+        }
+        message = "Voting is open.";
+        break;
+      }
+      case "close_voting": {
+        if (current.votingMode === "live") {
+          const award = lineup.find((item) => item.uid === current.currentAwardUid) || lineup[current.index];
+          if (!award) return { ok: false, reason: "no_awards" };
+          const counts = await countPicks(base44, false);
+          const snapshotId = newId();
+          const rowsOut = resultRows([award], counts, snapshotId);
+          await base44.entities.AwardResult.deleteMany({ award_id: award.uid });
+          await base44.entities.AwardResult.bulkCreate(rowsOut);
+          Object.assign(patch, {
+            voting_status: "closed",
+            phase: "results",
+            paused: false,
+            phase_started_at: now,
+            phase_offset_ms: 0,
+            current_award_uid: award.uid,
+            snapshot_id: snapshotId,
+            closed_at: new Date().toISOString(),
+          });
+          message = "Voting closed. Results are revealing.";
+        } else {
+          const counts = await countPicks(base44, true);
+          const snapshotId = newId();
+          const rowsOut = resultRows(lineup, counts, snapshotId);
+          await base44.entities.AwardResult.deleteMany({ snapshot_id: { $exists: true } });
+          if (rowsOut.length) await base44.entities.AwardResult.bulkCreate(rowsOut);
+          Object.assign(patch, {
+            voting_status: "closed",
+            snapshot_id: snapshotId,
+            closed_at: new Date().toISOString(),
+            phase: "question",
+          });
+          message = `Pre-voting closed. ${rowsOut.length} results saved.`;
+        }
+        break;
+      }
+      case "reveal": {
+        const award = lineup.find((item) => item.uid === current.currentAwardUid) || lineup[current.index];
+        if (!award) return { ok: false, reason: "no_awards" };
+        Object.assign(patch, {
+          phase: "results",
+          paused: false,
+          phase_started_at: now,
+          phase_offset_ms: 0,
+          current_award_uid: award.uid,
+        });
+        message = "Revealing results.";
+        break;
+      }
+      case "next":
+      case "back": {
+        if (!lineup.length) return { ok: false, reason: "no_awards" };
+        const step = data.action === "next" ? 1 : -1;
+        const index = Math.max(0, Math.min(lineup.length - 1, current.index + step));
+        const award = lineup[index];
+        Object.assign(patch, {
+          index,
+          phase: "question",
+          paused: false,
+          phase_started_at: now,
+          phase_offset_ms: 0,
+          current_award_uid: award?.uid || "",
+          voting_status: current.votingMode === "live" ? "waiting" : "closed",
+        });
+        message = `Question ${index + 1} of ${lineup.length}.`;
+        break;
+      }
+      case "pause": {
+        Object.assign(patch, { paused: true, phase_offset_ms: elapsed });
+        message = "Paused.";
+        break;
+      }
+      case "resume": {
+        Object.assign(patch, { paused: false, phase_started_at: now });
+        message = "Running again.";
+        break;
+      }
+      case "end": {
+        Object.assign(patch, {
+          show_kind: "",
+          phase: "question",
+          paused: false,
+          phase_started_at: 0,
+          phase_offset_ms: 0,
+          index: 0,
+          current_award_uid: "",
+        });
+        message = "Show ended.";
+        break;
+      }
+      case "set_joining": {
+        patch.joining_open = data.value === true;
+        message = patch.joining_open ? "New guests can join." : "New joining is closed.";
+        break;
+      }
+      case "set_voting_mode": {
+        patch.voting_mode = data.value === "pre" ? "pre" : "live";
+        patch.voting_status = "waiting";
+        message = patch.voting_mode === "pre" ? "Pre-voting selected." : "Live voting selected.";
+        break;
+      }
+      case "set_welcome_messages": {
+        patch.welcome_messages = data.value === true;
+        message = patch.welcome_messages ? "Welcome messages on." : "Welcome messages off.";
+        break;
+      }
+      case "set_music_muted": {
+        patch.music_muted = data.value === true;
+        message = patch.music_muted ? "Music muted." : "Music unmuted.";
+        break;
+      }
+      case "clear_event": {
+        await Promise.all([
+          base44.entities.Ballot.deleteMany(LIVE_QUERY),
+          base44.entities.Participant.deleteMany(LIVE_QUERY),
+          base44.entities.AwardResult.deleteMany({ snapshot_id: { $exists: true } }),
+        ]);
+        Object.assign(patch, {
+          voting_status: "waiting",
+          show_kind: "",
+          phase: "question",
+          paused: false,
+          phase_started_at: 0,
+          phase_offset_ms: 0,
+          index: 0,
+          current_award_uid: "",
+          snapshot_id: "",
+          closed_at: "",
+        });
+        message = "Event data cleared.";
+        break;
+      }
+      default:
+        break;
     }
 
-    const snapshotId = newId();
-    const enabled = awards.filter((award) => award.enabled !== false);
-    const results = enabled.map((award, index) => {
-      const nominees = voteShares(
-        (award.nominees || []).map((nominee) => ({
-          id: nominee.id,
-          name: nominee.name,
-          votes: tally.get(`${award.uid}::${nominee.id}`) || 0,
-        })),
-      );
-      const total = nominees.reduce((sum, nominee) => sum + nominee.votes, 0);
-      const max = nominees.reduce((best, nominee) => Math.max(best, nominee.votes), 0);
-      const tie = total > 0 && nominees.filter((nominee) => nominee.votes === max).length > 1;
-      return {
-        snapshot_id: snapshotId,
-        award_id: award.uid,
-        order: index,
-        question: award.question,
-        results_title: award.results_title || award.question,
-        is_bonus: !!award.is_bonus,
-        total_votes: total,
-        tie,
-        nominees,
-      };
-    });
+    const updated = await base44.entities.ShowState.update(state.id, { ...patch, key: STATE_KEY });
+    return { ok: true, message, state: toPublicState(updated) };
+  });
 
-    await base44.entities.AwardResult.deleteMany({ snapshot_id: { $exists: true } });
-    if (results.length) await base44.entities.AwardResult.bulkCreate(results);
+/* --------------------------------------------------------------- load test */
 
-    const state = await ensureState(base44);
-    await base44.entities.ShowState.update(state.id, {
-      key: STATE_KEY,
-      voting_status: "closed",
-      snapshot_id: snapshotId,
-      closed_at: new Date().toISOString(),
-    });
+async function runBatches(items, size, worker, errors) {
+  let done = 0;
+  for (let start = 0; start < items.length; start += size) {
+    const batch = items.slice(start, start + size);
+    await Promise.all(
+      batch.map(async (item, offset) => {
+        try {
+          await worker(item, start + offset);
+          done += 1;
+        } catch (error) {
+          errors.push(String(error?.message || error || "failed"));
+        }
+      }),
+    );
+  }
+  return done;
+}
 
-    return { votingStatus: "closed", snapshotId, results: results.length, ballots: ballots.length };
+/**
+ * 50 simulated guests against isolated test data. Every row is written with
+ * namespace "sim", never counted by the event, and deleted again before the
+ * call returns.
+ */
+export const runLoadTest = createServerFn({ method: "POST" })
+  .middleware([requireUser])
+  .validator(z.object({ sessions: z.number().min(5).max(80).optional() }))
+  .handler(async ({ data, context }) => {
+    assertAdmin(context);
+    const base44 = context.getBase44().asServiceRole;
+    const awards = showLineup(await readAwards(base44));
+    if (!awards.length) return { ok: false, reason: "no_awards" };
+
+    const total = Math.round(data.sessions || 50);
+    const stamp = newId();
+    const keys = Array.from({ length: total }, (_, index) => `sim-${stamp}-${index}`);
+    const errors = [];
+    const started = Date.now();
+
+    const joined = await runBatches(
+      keys,
+      10,
+      (key, index) =>
+        base44.entities.Participant.create({
+          browser_key: key,
+          display_name: `Test guest ${index + 1}`,
+          namespace: SIM,
+          joined_at: new Date().toISOString(),
+        }),
+      errors,
+    );
+
+    const voted = await runBatches(
+      keys,
+      10,
+      (key) => {
+        const picks = awards
+          .map((award) => ({
+            award_id: award.uid,
+            nominee_id: award.nominees?.[0]?.id || "",
+          }))
+          .filter((pick) => pick.nominee_id);
+        return base44.entities.Ballot.create({
+          browser_key: key,
+          namespace: SIM,
+          mode: "pre",
+          status: "submitted",
+          submitted_at: new Date().toISOString(),
+          picks,
+        });
+      },
+      errors,
+    );
+
+    const ms = Date.now() - started;
+
+    await Promise.all([
+      base44.entities.Ballot.deleteMany({ namespace: SIM }),
+      base44.entities.Participant.deleteMany({ namespace: SIM }),
+    ]);
+
+    return {
+      ok: true,
+      sessions: total,
+      joined,
+      voted,
+      errors: errors.length,
+      firstError: errors[0] || "",
+      ms,
+      finishedAt: new Date().toISOString(),
+    };
   });
 
 /* ------------------------------------------------------------------ lineup */

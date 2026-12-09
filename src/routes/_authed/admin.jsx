@@ -10,9 +10,11 @@ import AppearanceSection from "@/components/admin/AppearanceSection";
 import AwardsSection from "@/components/admin/AwardsSection";
 import StudioSection from "@/components/admin/StudioSection";
 import ShowSection from "@/components/admin/ShowSection";
+import EventSection from "@/components/admin/EventSection";
 import { getHostSummary, getStudio } from "@/lib/show-fns";
 
 const TABS = [
+  { key: "event", label: "Event" },
   { key: "content", label: "Content" },
   { key: "media", label: "Media" },
   { key: "appearance", label: "Appearance" },
@@ -22,6 +24,7 @@ const TABS = [
 ];
 
 const TAB_HINTS = {
+  event: "The QR code, voting mode, who can join, the host screen and the 50-guest load test.",
   content: "The welcome copy, the guest confirmation and which pieces show on the big screen.",
   media: "The fireplace video and its fallback still, used on the welcome screen and the projector.",
   appearance: "The guest link, QR code, typography, colours and the wall panel.",
@@ -75,7 +78,7 @@ function AdminWorkspace() {
   const [saved, setSaved] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [tab, setTab] = useState("content");
+  const [tab, setTab] = useState("event");
   const [templates, setTemplates] = useState([]);
   const [assets, setAssets] = useState([]);
   const [summary, setSummary] = useState(null);
@@ -85,6 +88,16 @@ function AdminWorkspace() {
       .then(setSummary)
       .catch(() => {});
   };
+
+  // Live guest and ballot counts while the event runs.
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      loadSummary()
+        .then(setSummary)
+        .catch(() => {});
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [loadSummary]);
 
   const refreshStudio = () => {
     loadStudio()
@@ -227,6 +240,14 @@ function AdminWorkspace() {
           </div>
         ) : (
           <div className="mt-6 space-y-5">
+            {tab === "event" ? (
+              <EventSection
+                draft={draft}
+                update={update}
+                summary={summary}
+                onChanged={refreshHost}
+              />
+            ) : null}
             {tab === "content" ? <ContentSection draft={draft} update={update} /> : null}
             {tab === "media" ? <MediaSection draft={draft} update={update} /> : null}
             {tab === "appearance" ? <AppearanceSection draft={draft} update={update} /> : null}

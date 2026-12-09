@@ -20,6 +20,75 @@
       ],
       "default": "waiting"
     },
+    "voting_mode": {
+      "type": "string",
+      "enum": [
+        "live",
+        "pre"
+      ],
+      "enumColors": [
+        "blue",
+        "purple"
+      ],
+      "default": "live",
+      "description": "live = vote question by question; pre = one ballot before the ceremony"
+    },
+    "joining_open": {
+      "type": "boolean",
+      "default": true
+    },
+    "welcome_messages": {
+      "type": "boolean",
+      "default": true,
+      "description": "Show 'Jessica joined the party!' on the welcome screen"
+    },
+    "show_kind": {
+      "type": "string",
+      "enum": [
+        "",
+        "live"
+      ],
+      "enumColors": [
+        "gray",
+        "green"
+      ],
+      "default": ""
+    },
+    "phase": {
+      "type": "string",
+      "enum": [
+        "question",
+        "results"
+      ],
+      "enumColors": [
+        "blue",
+        "yellow"
+      ],
+      "default": "question"
+    },
+    "index": {
+      "type": "number",
+      "default": 0
+    },
+    "current_award_uid": {
+      "type": "string"
+    },
+    "paused": {
+      "type": "boolean",
+      "default": false
+    },
+    "phase_started_at": {
+      "type": "number",
+      "description": "Server ms when the current phase last started or resumed"
+    },
+    "phase_offset_ms": {
+      "type": "number",
+      "description": "Elapsed ms banked before the current pause"
+    },
+    "music_muted": {
+      "type": "boolean",
+      "default": false
+    },
     "snapshot_id": {
       "type": "string"
     },

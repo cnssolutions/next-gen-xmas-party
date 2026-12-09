@@ -1,0 +1,59 @@
+{
+  "name": "Participant",
+  "type": "object",
+  "properties": {
+    "browser_key": {
+      "type": "string",
+      "description": "Anonymous id kept in the guest browser; one participant per browser"
+    },
+    "display_name": {
+      "type": "string",
+      "description": "Name the guest typed when joining"
+    },
+    "namespace": {
+      "type": "string",
+      "enum": [
+        "live",
+        "sim"
+      ],
+      "enumColors": [
+        "green",
+        "gray"
+      ],
+      "default": "live",
+      "description": "sim rows belong to the isolated load test and never touch the event"
+    },
+    "joined_at": {
+      "type": "string"
+    },
+    "last_seen": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "browser_key",
+    "display_name"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

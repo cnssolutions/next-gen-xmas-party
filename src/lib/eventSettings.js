@@ -47,7 +47,8 @@ export const DEFAULT_SETTINGS = {
   show_status: true,
   video_url: DEFAULT_VIDEO_URL,
   poster_url: DEFAULT_POSTER_URL,
-  guest_url: "",
+  // The published app's own /join address: never a preview or localhost link.
+  guest_url: "https://nextgenparty.base44.app/join",
   qr_size: 150,
   font_family: "Lora",
   text_size: 52,
@@ -58,8 +59,8 @@ export const DEFAULT_SETTINGS = {
   text_align: "left",
   dimming: 0,
   mobile_layout: "below",
-  // Ceremony
-  mode: "timer",
+  // Ceremony: manual is the default, one host press at a time.
+  mode: "manual",
   t_nominees: 7,
   t_suspense: 2,
   t_reveal: 1,
@@ -148,14 +149,13 @@ export function normalizeSettings(raw) {
   };
 }
 
-/** Seconds each phase holds, in show order: question → results → applause. */
+/** Seconds each phase holds, in show order: question → results (fill + applause hold). */
 export function phaseSeconds(settings, phase) {
   const s = settings || DEFAULT_SETTINGS;
   if (phase === "question") return s.t_nominees;
   if (phase === "applause") return s.t_applause;
-  // The poll results ARE the reveal: hold the fill for its full length plus a
-  // beat, then applause keeps the settled results on screen.
-  if (phase === "results") return (REVEAL_FILL_MS + 400) / 1000;
+  // The poll results ARE the reveal: the fill, then the applause hold.
+  if (phase === "results") return (REVEAL_FILL_MS + s.t_applause * 1000) / 1000;
   return 5;
 }
 
