@@ -31,7 +31,18 @@ export default function ShowEngine({ bundle, settings, start }) {
     serverNow: Date.now(),
   }));
   const [now, setNow] = useState(() => Date.now());
-  const [rehearsal, setRehearsal] = useState(null);
+
+  const lineup = useMemo(() => showLineup(bundle.awards), [bundle.awards]);
+  const templates = useMemo(() => templateMap(bundle.templates), [bundle.templates]);
+  const practice = useMemo(() => buildRehearsal(bundle.awards), [bundle.awards]);
+
+  // A rehearsal link opens straight into the practice run, from the first paint,
+  // so it never depends on an effect firing after the page loads.
+  const [rehearsal, setRehearsal] = useState(() =>
+    start === "rehearsal" && practice.awards.length
+      ? { index: 0, phase: "question", paused: false, revealMs: 0, startedAt: Date.now() }
+      : null,
+  );
 
   const snapshot = useRef(bundle.state?.snapshotId || "");
   const offset = useRef(0);
@@ -68,15 +79,15 @@ export default function ShowEngine({ bundle, settings, start }) {
   }, []);
 
   const state = live.state || bundle.state;
-  const lineup = useMemo(() => showLineup(bundle.awards), [bundle.awards]);
-  const templates = useMemo(() => templateMap(bundle.templates), [bundle.templates]);
-  const practice = useMemo(() => buildRehearsal(bundle.awards), [bundle.awards]);
 
   /* ------------------------------------------------------------- rehearsal */
 
   const startRehearsal = useCallback(() => {
     if (!practice.awards.length) return;
-    setRehearsal({ index: 0, phase: "question", paused: false, revealMs: 0, startedAt: Date.now() });
+    setRehearsal(
+      (current) =>
+        current || { index: 0, phase: "question", paused: false, revealMs: 0, startedAt: Date.now() },
+    );
   }, [practice.awards.length]);
 
   useEffect(() => {
