@@ -20,13 +20,9 @@ function HomePage() {
   const { settings } = Route.useLoaderData();
 
   return (
-    <main className="flex min-h-screen flex-col items-center bg-[#07120e] px-4 py-8 sm:px-8 sm:py-12">
-      <div className="w-full max-w-6xl">
-        <div className="overflow-hidden rounded-2xl shadow-[0_40px_120px_-40px_rgba(0,0,0,0.9)] ring-1 ring-white/10">
-          <EventStage settings={settings} />
-        </div>
-      </div>
-      <footer className="mt-8 flex items-center gap-4 text-[10px] uppercase tracking-[0.28em] text-white/25">
+    <main className="relative flex min-h-[100svh] w-full flex-col bg-[#07120e]">
+      <EventStage settings={settings} fill />
+      <footer className="flex items-center justify-center gap-4 py-4 text-[10px] uppercase tracking-[0.28em] text-white/25 md:absolute md:inset-x-0 md:bottom-0 md:z-10 md:py-0 md:pb-3">
         <Link to="/projector" className="transition hover:text-white/60">
           Projector
         </Link>

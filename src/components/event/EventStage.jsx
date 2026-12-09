@@ -5,14 +5,16 @@ import EventPanel from "@/components/event/EventPanel";
  * The shared welcome screen. One media element reflows between the phone
  * layout and the 16:9 wall layout, so the video keeps playing.
  */
-export default function EventStage({ settings, variant = "page" }) {
+export default function EventStage({ settings, variant = "page", fill = false }) {
   const s = settings;
   const projector = variant === "projector";
   const overlayMobile = s.mobile_layout === "overlay";
 
   const outerClass = projector
     ? "relative h-full w-full overflow-hidden bg-[#0b1a14]"
-    : "relative w-full overflow-hidden bg-[#0b1a14] md:aspect-video";
+    : fill
+      ? "relative w-full overflow-hidden bg-[#0b1a14] md:h-[100svh]"
+      : "relative w-full overflow-hidden bg-[#0b1a14] md:aspect-video";
 
   const mediaClass = projector
     ? "absolute inset-0 h-full w-full overflow-hidden"
