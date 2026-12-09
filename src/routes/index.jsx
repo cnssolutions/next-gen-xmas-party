@@ -1,27 +1,40 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import EventStage from "@/components/event/EventStage";
+import { getEventSettings } from "@/lib/server-fns";
 
 export const Route = createFileRoute("/")({
-  head: () => ({ meta: [{ title: "Base44 App" }] }),
+  loader: () => getEventSettings(),
+  head: () => ({
+    meta: [
+      { title: "Next Gen Xmas Party" },
+      {
+        name: "description",
+        content: "A Christmas awards night for our Next Gen teams. Scan to join on your phone.",
+      },
+    ],
+  }),
   component: HomePage,
 });
 
 function HomePage() {
+  const { settings } = Route.useLoaderData();
+
   return (
-    <main className="flex min-h-screen items-center justify-center bg-background px-6">
-      <div className="flex max-w-sm flex-col items-center text-center">
-        <div aria-hidden="true" className="mb-8 w-40 space-y-2.5 rounded-xl border bg-card p-4 shadow-sm">
-          <div className="h-2 w-12 rounded-full bg-foreground/80" />
-          <div className="h-2 w-full rounded-full bg-muted" />
-          <div className="h-2 w-3/4 rounded-full bg-muted" />
-          <div className="grid grid-cols-3 gap-2 pt-1.5">
-            <div className="h-8 rounded-md bg-muted" />
-            <div className="h-8 rounded-md bg-muted" />
-            <div className="h-8 rounded-md bg-muted" />
-          </div>
+    <main className="flex min-h-screen flex-col items-center bg-[#07120e] px-4 py-8 sm:px-8 sm:py-12">
+      <div className="w-full max-w-6xl">
+        <div className="overflow-hidden rounded-2xl shadow-[0_40px_120px_-40px_rgba(0,0,0,0.9)] ring-1 ring-white/10">
+          <EventStage settings={settings} />
         </div>
-        <h1 className="text-2xl font-semibold tracking-tight text-foreground">Your app will appear here</h1>
-        <p className="mt-2 text-balance text-sm text-muted-foreground">Describe what you want to build, and this page becomes it.</p>
       </div>
+      <footer className="mt-8 flex items-center gap-4 text-[10px] uppercase tracking-[0.28em] text-white/25">
+        <Link to="/projector" className="transition hover:text-white/60">
+          Projector
+        </Link>
+        <span aria-hidden="true">·</span>
+        <Link to="/admin" className="transition hover:text-white/60">
+          Admin
+        </Link>
+      </footer>
     </main>
   );
 }

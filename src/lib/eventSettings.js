@@ -1,0 +1,133 @@
+export const DEFAULT_VIDEO_URL =
+  "https://media.base44.com/videos/public/user_692227a9dea100a6f5ddcfe4/14fb7a382c188a86efc33609b6f78fd1_hf_20261209_184424_61e3c152-7066-432f-bc0e-faf6445cdd3f.mp4";
+
+export const DEFAULT_POSTER_URL =
+  "https://media.base44.com/images/public/user_692227a9dea100a6f5ddcfe4/35a24aa29c9b367d0f193c2b912d703b_image.png";
+
+export const FONT_OPTIONS = [
+  { value: "Lora", label: "Lora (warm serif)", stack: '"Lora", Georgia, "Times New Roman", serif' },
+  {
+    value: "Playfair Display",
+    label: "Playfair Display (bold serif)",
+    stack: '"Playfair Display", Georgia, "Times New Roman", serif',
+  },
+  {
+    value: "Cormorant Garamond",
+    label: "Cormorant Garamond (elegant serif)",
+    stack: '"Cormorant Garamond", Georgia, "Times New Roman", serif',
+  },
+  { value: "Inter", label: "Inter (clean sans)", stack: '"Inter", system-ui, sans-serif' },
+];
+
+export const ALIGN_OPTIONS = [
+  { value: "left", label: "Left" },
+  { value: "center", label: "Centered" },
+];
+
+export const MOBILE_LAYOUT_OPTIONS = [
+  { value: "below", label: "Copy below the fireplace" },
+  { value: "overlay", label: "Copy over the fireplace" },
+];
+
+export const DEFAULT_SETTINGS = {
+  config_key: "main",
+  heading: "Welcome to the party!",
+  description:
+    "Tonight we’re celebrating our Next Gen teams with Christmas awards. Scan the code to open the event on your phone.",
+  qr_caption: "Scan to join",
+  join_button_label: "Join on this phone",
+  status_text: "Voting opens soon",
+  join_heading: "You’re in!",
+  join_message: "Voting opens soon.",
+  show_qr: true,
+  show_qr_caption: true,
+  show_join_button: true,
+  show_status: true,
+  video_url: DEFAULT_VIDEO_URL,
+  poster_url: DEFAULT_POSTER_URL,
+  guest_url: "",
+  qr_size: 150,
+  font_family: "Lora",
+  text_size: 52,
+  text_color: "#f7efdd",
+  accent_color: "#c9a45f",
+  panel_width: 42,
+  panel_padding: 56,
+  text_align: "left",
+  dimming: 0,
+  mobile_layout: "below",
+};
+
+const clampNumber = (value, fallback, min, max) => {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(n)));
+};
+
+export function normalizeSettings(raw) {
+  const merged = { ...DEFAULT_SETTINGS, ...(raw || {}) };
+  const text = (key) => (typeof merged[key] === "string" ? merged[key] : DEFAULT_SETTINGS[key]);
+  return {
+    ...merged,
+    heading: text("heading"),
+    description: text("description"),
+    qr_caption: text("qr_caption"),
+    join_button_label: text("join_button_label"),
+    status_text: text("status_text"),
+    join_heading: text("join_heading"),
+    join_message: text("join_message"),
+    video_url: text("video_url"),
+    poster_url: text("poster_url"),
+    guest_url: text("guest_url").trim(),
+    text_color: text("text_color") || DEFAULT_SETTINGS.text_color,
+    accent_color: text("accent_color") || DEFAULT_SETTINGS.accent_color,
+    font_family: FONT_OPTIONS.some((f) => f.value === merged.font_family)
+      ? merged.font_family
+      : DEFAULT_SETTINGS.font_family,
+    text_align: merged.text_align === "center" ? "center" : "left",
+    mobile_layout: merged.mobile_layout === "overlay" ? "overlay" : "below",
+    show_qr: !!merged.show_qr,
+    show_qr_caption: !!merged.show_qr_caption,
+    show_join_button: !!merged.show_join_button,
+    show_status: !!merged.show_status,
+    qr_size: clampNumber(merged.qr_size, DEFAULT_SETTINGS.qr_size, 60, 400),
+    text_size: clampNumber(merged.text_size, DEFAULT_SETTINGS.text_size, 24, 120),
+    panel_width: clampNumber(merged.panel_width, DEFAULT_SETTINGS.panel_width, 25, 70),
+    panel_padding: clampNumber(merged.panel_padding, DEFAULT_SETTINGS.panel_padding, 16, 140),
+    dimming: clampNumber(merged.dimming, DEFAULT_SETTINGS.dimming, 0, 80),
+  };
+}
+
+export function fontStack(name) {
+  const found = FONT_OPTIONS.find((f) => f.value === name);
+  return (found || FONT_OPTIONS[0]).stack;
+}
+
+/** A guest link we are willing to put inside the event QR: real http(s), never a preview host. */
+export function isUsableGuestUrl(value) {
+  const raw = (value || "").trim();
+  if (!raw) return false;
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+  const host = url.hostname.toLowerCase();
+  if (["localhost", "127.0.0.1", "0.0.0.0", "[::1]"].includes(host)) return false;
+  if (host.endsWith(".local") || host.endsWith(".base44.dev")) return false;
+  if (host.includes("preview") || host.includes("editor") || host.includes("sandbox")) return false;
+  return true;
+}
+
+/** Where the QR and the "Join on this phone" button both point. */
+export function guestLink(settings) {
+  const raw = (settings?.guest_url || "").trim();
+  return isUsableGuestUrl(raw) ? raw : "/join";
+}
+
+export function qrImageUrl(url) {
+  const data = encodeURIComponent(url);
+  return `https://api.qrserver.com/v1/create-qr-code/?size=600x600&qzone=2&color=111111&bgcolor=ffffff&data=${data}`;
+}

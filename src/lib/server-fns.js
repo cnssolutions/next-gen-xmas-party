@@ -1,0 +1,101 @@
+import { createServerFn } from "@tanstack/react-start";
+import { setResponseStatus } from "@tanstack/react-start/server";
+import { z } from "zod";
+import { requireUser } from "@/lib/auth-middleware";
+import { DEFAULT_SETTINGS, normalizeSettings } from "@/lib/eventSettings";
+
+const CONFIG_KEY = "main";
+
+const EDITABLE_KEYS = [
+  "heading",
+  "description",
+  "qr_caption",
+  "join_button_label",
+  "status_text",
+  "join_heading",
+  "join_message",
+  "show_qr",
+  "show_qr_caption",
+  "show_join_button",
+  "show_status",
+  "video_url",
+  "poster_url",
+  "guest_url",
+  "qr_size",
+  "font_family",
+  "text_size",
+  "text_color",
+  "accent_color",
+  "panel_width",
+  "panel_padding",
+  "text_align",
+  "dimming",
+  "mobile_layout",
+];
+
+function pickEditable(settings) {
+  const out = {};
+  for (const key of EDITABLE_KEYS) out[key] = settings[key];
+  return out;
+}
+
+async function findRecord(base44) {
+  const rows = await base44.entities.EventSettings.filter({ config_key: CONFIG_KEY });
+  const list = Array.isArray(rows) ? rows : rows?.items || [];
+  return list[0] || null;
+}
+
+/** Public read: the home page, the guest page and the projector all need it. */
+export const getEventSettings = createServerFn({ method: "GET" }).handler(async ({ context }) => {
+  const record = await findRecord(context.getBase44().asServiceRole);
+  const settings = record ? { ...DEFAULT_SETTINGS, ...pickEditable(record) } : DEFAULT_SETTINGS;
+  return { settings: normalizeSettings(settings), hasSaved: !!record };
+});
+
+const settingsSchema = z.object({
+  heading: z.string().max(200),
+  description: z.string().max(800),
+  qr_caption: z.string().max(120),
+  join_button_label: z.string().max(120),
+  status_text: z.string().max(160),
+  join_heading: z.string().max(160),
+  join_message: z.string().max(400),
+  show_qr: z.boolean(),
+  show_qr_caption: z.boolean(),
+  show_join_button: z.boolean(),
+  show_status: z.boolean(),
+  video_url: z.string().max(1200),
+  poster_url: z.string().max(1200),
+  guest_url: z.string().max(1200),
+  qr_size: z.number(),
+  font_family: z.string().max(60),
+  text_size: z.number(),
+  text_color: z.string().max(24),
+  accent_color: z.string().max(24),
+  panel_width: z.number(),
+  panel_padding: z.number(),
+  text_align: z.string().max(16),
+  dimming: z.number(),
+  mobile_layout: z.string().max(16),
+});
+
+/** Admin only: enforced here as well as in the Admin screen and the entity rules. */
+export const saveEventSettings = createServerFn({ method: "POST" })
+  .middleware([requireUser])
+  .validator(z.object({ settings: settingsSchema }))
+  .handler(async ({ data, context }) => {
+    if (context.user?.role !== "admin") {
+      setResponseStatus(403);
+      throw Object.assign(new Error("Only event admins can save these settings"), { status: 403 });
+    }
+
+    const payload = pickEditable(normalizeSettings(data.settings));
+    const base44 = context.getBase44().asServiceRole;
+    const existing = await findRecord(base44);
+
+    const saved = existing
+      ? await base44.entities.EventSettings.update(existing.id, payload)
+      : await base44.entities.EventSettings.create({ ...payload, config_key: CONFIG_KEY });
+
+    return { settings: normalizeSettings({ ...DEFAULT_SETTINGS, ...pickEditable(saved) }) };
+  });

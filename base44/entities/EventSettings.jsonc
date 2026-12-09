@@ -1,0 +1,144 @@
+{
+  "name": "EventSettings",
+  "type": "object",
+  "properties": {
+    "config_key": {
+      "type": "string",
+      "default": "main",
+      "description": "Singleton key for the event configuration"
+    },
+    "heading": {
+      "type": "string",
+      "description": "Welcome heading on the fireplace wall"
+    },
+    "description": {
+      "type": "string",
+      "description": "Welcome description under the heading"
+    },
+    "qr_caption": {
+      "type": "string",
+      "description": "Caption under the QR code"
+    },
+    "join_button_label": {
+      "type": "string",
+      "description": "Label of the join button on phones"
+    },
+    "status_text": {
+      "type": "string",
+      "description": "Waiting status pill text"
+    },
+    "join_heading": {
+      "type": "string",
+      "description": "Heading on the guest confirmation page"
+    },
+    "join_message": {
+      "type": "string",
+      "description": "Message on the guest confirmation page"
+    },
+    "show_qr": {
+      "type": "boolean",
+      "default": true
+    },
+    "show_qr_caption": {
+      "type": "boolean",
+      "default": true
+    },
+    "show_join_button": {
+      "type": "boolean",
+      "default": true
+    },
+    "show_status": {
+      "type": "boolean",
+      "default": true
+    },
+    "video_url": {
+      "type": "string",
+      "description": "Fireplace loop"
+    },
+    "poster_url": {
+      "type": "string",
+      "description": "Still image used as poster and fallback"
+    },
+    "guest_url": {
+      "type": "string",
+      "description": "Published /join address encoded into the QR"
+    },
+    "qr_size": {
+      "type": "number",
+      "default": 150
+    },
+    "font_family": {
+      "type": "string",
+      "default": "Lora"
+    },
+    "text_size": {
+      "type": "number",
+      "default": 52
+    },
+    "text_color": {
+      "type": "string",
+      "default": "#f7efdd"
+    },
+    "accent_color": {
+      "type": "string",
+      "default": "#c9a45f"
+    },
+    "panel_width": {
+      "type": "number",
+      "default": 42
+    },
+    "panel_padding": {
+      "type": "number",
+      "default": 56
+    },
+    "text_align": {
+      "type": "string",
+      "enum": [
+        "left",
+        "center"
+      ],
+      "enumColors": [
+        "gray",
+        "blue"
+      ],
+      "default": "left"
+    },
+    "dimming": {
+      "type": "number",
+      "default": 0
+    },
+    "mobile_layout": {
+      "type": "string",
+      "enum": [
+        "below",
+        "overlay"
+      ],
+      "enumColors": [
+        "gray",
+        "purple"
+      ],
+      "default": "below"
+    }
+  },
+  "required": [
+    "config_key"
+  ],
+  "rls": {
+    "read": {},
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}
