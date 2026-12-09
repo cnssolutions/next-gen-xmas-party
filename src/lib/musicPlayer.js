@@ -186,7 +186,22 @@ export function createMusicPlayer({ onState } = {}) {
         return;
       }
       index = Math.min(index, tracks.length - 1);
-      if (wasPlaying) start(index);
+      if (wasPlaying) {
+        start(index);
+        return;
+      }
+      // Idle or paused: drop back to the top of the new list.
+      index = 0;
+      status = "stopped";
+      slots.forEach((slot) => {
+        slot.pause();
+        try {
+          slot.currentTime = 0;
+        } catch {
+          // not loaded yet
+        }
+      });
+      emit();
     },
 
     setVolume(value) {

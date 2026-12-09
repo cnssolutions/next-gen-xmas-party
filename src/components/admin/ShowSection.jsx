@@ -4,6 +4,7 @@ import { base44 } from "@/api/base44Client";
 import { Image } from "@/components/ui/image";
 import { RangeField, SectionCard, SelectField, ToggleRow } from "@/components/admin/AdminFields";
 import HostBar from "@/components/admin/HostBar";
+import PlaylistEditor from "@/components/admin/PlaylistEditor";
 
 function NumField({ label, value, onChange, suffix = "s" }) {
   return (
@@ -113,23 +114,6 @@ function UrlSlot({ label, kind, value, assets, onChange, hint }) {
 }
 
 export default function ShowSection({ draft, update, assets, summary, onChanged, dirty }) {
-  const [testing, setTesting] = useState(false);
-
-  const testAudio = () => {
-    if (!draft.bgm_url) {
-      toast.error("Add background music first.");
-      return;
-    }
-    const audio = new Audio(draft.bgm_url);
-    audio.volume = draft.bgm_volume / 100;
-    setTesting(true);
-    audio.play().catch(() => toast.error("This browser blocked the audio preview."));
-    setTimeout(() => {
-      audio.pause();
-      setTesting(false);
-    }, 4000);
-  };
-
   return (
     <div className="space-y-5">
       {dirty ? (
@@ -180,14 +164,6 @@ export default function ShowSection({ draft, update, assets, summary, onChanged,
           suffix="%"
           onChange={(value) => update({ winner_volume: value })}
         />
-        <button
-          type="button"
-          onClick={testAudio}
-          disabled={testing}
-          className="rounded-full border border-white/15 px-4 py-1.5 text-[11px] text-white/60 transition hover:text-white disabled:opacity-40"
-        >
-          {testing ? "Playing…" : "Test the music here"}
-        </button>
       </SectionCard>
 
       <SectionCard

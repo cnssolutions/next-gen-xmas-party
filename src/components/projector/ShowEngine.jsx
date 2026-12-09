@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import CeremonyStage from "@/components/stage/CeremonyStage";
 import EventStage from "@/components/event/EventStage";
 import ShowControls from "@/components/projector/ShowControls";
+import ShowMusic from "@/components/projector/ShowMusic";
 import WaitingBar from "@/components/projector/WaitingBar";
 import useTimeline from "@/hooks/use-timeline";
 import { phaseSeconds } from "@/lib/eventSettings";
@@ -43,7 +44,6 @@ export default function ShowEngine({ bundle, settings, start }) {
   const [revealMs, setRevealMs] = useState(0);
 
   const videoRef = useRef(null);
-  const bgmRef = useRef(null);
   const hideTimer = useRef(null);
   const booted = useRef(false);
   const elapsedRef = useRef(0);
@@ -192,14 +192,6 @@ export default function ShowEngine({ bundle, settings, start }) {
     return () => cancelAnimationFrame(frame);
   }, [show, phase, paused, index, saveState]);
 
-  useEffect(() => {
-    const element = bgmRef.current;
-    if (!element) return;
-    element.volume = Math.min(1, Math.max(0, settings.bgm_volume / 100));
-    if (show && !muted && settings.bgm_url) element.play().catch(() => {});
-    else element.pause();
-  }, [show, muted, settings.bgm_url, settings.bgm_volume]);
-
   // The shared reveal moment: every stocking has settled on the saved counts.
   const fillDone = phase === "results" && revealMs >= REVEAL_FILL_MS;
 
@@ -254,17 +246,6 @@ export default function ShowEngine({ bundle, settings, start }) {
     else document.documentElement.requestFullscreen?.().catch(() => {});
   };
 
-  const testAudio = () => {
-    if (!settings.bgm_url) {
-      toast.error("Add background music in Admin first.");
-      return;
-    }
-    const audio = new Audio(settings.bgm_url);
-    audio.volume = Math.min(1, Math.max(0, settings.bgm_volume / 100));
-    audio.play().catch(() => toast.error("This browser blocked audio."));
-    setTimeout(() => audio.pause(), 4000);
-  };
-
   const hostAction = async (kind) => {
     setBusy(true);
     try {
@@ -294,7 +275,7 @@ export default function ShowEngine({ bundle, settings, start }) {
 
   return (
     <div className="relative h-full w-full bg-black">
-      <audio ref={bgmRef} src={settings.bgm_url || undefined} loop preload="auto" />
+      <ShowMusic settings={settings} showActive={!!show} paused={paused} muted={muted} />
 
       {show ? (
         <CeremonyStage
@@ -334,7 +315,6 @@ export default function ShowEngine({ bundle, settings, start }) {
             onJump={jump}
             onStop={() => setShow(null)}
             onFullscreen={toggleFullscreen}
-            onTestAudio={testAudio}
           />
         ) : null
       ) : (
