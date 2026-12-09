@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import CeremonyStage from "@/components/stage/CeremonyStage";
 import EventStage from "@/components/event/EventStage";
 import ShowControls from "@/components/projector/ShowControls";
-import ShowMusic from "@/components/projector/ShowMusic";
+import * as music from "@/lib/musicSync";
 import WaitingBar from "@/components/projector/WaitingBar";
 import useTimeline from "@/hooks/use-timeline";
 import { phaseSeconds } from "@/lib/eventSettings";
@@ -265,6 +265,11 @@ export default function ShowEngine({ bundle, settings, start }) {
   };
 
   const award = lineup[index] || null;
+  // Music runs on the shared clock, so the projector only mutes it here.
+  useEffect(() => {
+    music.setMuted(muted);
+  }, [muted]);
+
   const awardResult = results.find((row) => row.award_id === award?.uid) || null;
 
   const onResults = phase === "results" || phase === "applause";
@@ -275,8 +280,6 @@ export default function ShowEngine({ bundle, settings, start }) {
 
   return (
     <div className="relative h-full w-full bg-black">
-      <ShowMusic settings={settings} showActive={!!show} paused={paused} muted={muted} />
-
       {show ? (
         <CeremonyStage
           settings={settings}

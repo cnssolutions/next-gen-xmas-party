@@ -1,6 +1,7 @@
 import { HeadContent, Outlet, Scripts, createRootRoute } from "@tanstack/react-router";
 import { DefaultCatchBoundary } from "@/components/DefaultCatchBoundary";
 import { NotFound } from "@/components/NotFound";
+import GlobalMusic from "@/components/music/GlobalMusic";
 import { Toaster } from "@/components/ui/sonner";
 import { AuthProvider } from "@/lib/AuthContext";
 import { Base44Scripts } from "base44:document";
@@ -39,6 +40,7 @@ function RootComponent() {
   return (
     <AuthProvider>
       <Outlet />
+      <GlobalMusic />
       <Toaster />
     </AuthProvider>
   );

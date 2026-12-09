@@ -141,3 +141,6 @@ export const saveEventSettings = createServerFn({ method: "POST" })
 
     return { settings: normalizeSettings({ ...DEFAULT_SETTINGS, ...pickEditable(saved) }) };
   });
+
+/** Public: lets every device line its music up on one clock. */
+export const getServerTime = createServerFn({ method: "GET" }).handler(() => Date.now());

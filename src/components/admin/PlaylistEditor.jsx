@@ -4,7 +4,7 @@ import { ArrowDown, ArrowUp, Pause, Play, Square, Trash2, Upload } from "lucide-
 import { base44 } from "@/api/base44Client";
 import { RangeField, ToggleRow } from "@/components/admin/AdminFields";
 import { newId } from "@/lib/awards";
-import { createMusicPlayer, musicTracks } from "@/lib/musicPlayer";
+import * as music from "@/lib/musicSync";
 
 const small =
   "flex items-center gap-1.5 rounded-full border border-white/15 px-3 py-1 text-[10px] uppercase tracking-[0.12em] text-white/60 transition hover:text-white disabled:opacity-30";
@@ -14,12 +14,10 @@ const icon =
 /** The show playlist: upload, order, preview and play settings. */
 export default function PlaylistEditor({ draft, update }) {
   const inputRef = useRef(null);
-  const playerRef = useRef(null);
   const [busy, setBusy] = useState(false);
-  const [state, setState] = useState({ status: "stopped", title: "" });
+  const [state, setState] = useState(music.getState());
 
-  const tracks = musicTracks(draft);
-  const trackKey = tracks.map((track) => track.url).join("|");
+  const tracks = music.musicTracks(draft);
   const playlist =
     Array.isArray(draft.playlist) && draft.playlist.length
       ? draft.playlist
@@ -27,26 +25,12 @@ export default function PlaylistEditor({ draft, update }) {
         ? [{ id: "legacy", title: "Show music", url: draft.bgm_url }]
         : [];
 
-  useEffect(() => {
-    const player = createMusicPlayer({ onState: setState });
-    playerRef.current = player;
-    return () => player.destroy();
-  }, []);
+  // The editor drives the same synced stream the projector and guests hear.
+  useEffect(() => music.subscribe(setState), []);
 
   useEffect(() => {
-    playerRef.current?.setTracks(tracks);
-    // The list is only re-applied when the actual track URLs change.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trackKey]);
-
-  useEffect(() => {
-    playerRef.current?.setVolume((Number(draft.bgm_volume) || 0) / 100);
+    music.setVolume((Number(draft.bgm_volume) || 0) / 100);
   }, [draft.bgm_volume]);
-
-  useEffect(() => {
-    playerRef.current?.setLoop(draft.playlist_loop !== false);
-    playerRef.current?.setShuffle(!!draft.playlist_shuffle);
-  }, [draft.playlist_loop, draft.playlist_shuffle]);
 
   // Any edit writes the whole list, so a legacy single track becomes a track.
   const savePlaylist = (next) => update({ playlist: next, bgm_url: "" });
@@ -163,7 +147,9 @@ export default function PlaylistEditor({ draft, update }) {
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <button
           type="button"
-          onClick={() => playerRef.current?.play()}
+          onClick={() => {
+            music.configure(tracks, !!draft.playlist_shuffle).then(() => music.play());
+          }}
           disabled={!playlist.length}
           className={small}
         >
@@ -171,7 +157,7 @@ export default function PlaylistEditor({ draft, update }) {
         </button>
         <button
           type="button"
-          onClick={() => playerRef.current?.pause()}
+          onClick={() => music.pause()}
           disabled={!playlist.length}
           className={small}
         >
@@ -179,18 +165,18 @@ export default function PlaylistEditor({ draft, update }) {
         </button>
         <button
           type="button"
-          onClick={() => playerRef.current?.stop()}
+          onClick={() => music.stop()}
           disabled={!playlist.length}
           className={small}
         >
           <Square size={11} /> Stop
         </button>
         <span className="min-w-0 flex-1 truncate text-[11px] text-white/35">
-          {state.status === "playing"
-            ? state.title
-            : state.status === "paused"
-              ? `Paused · ${state.title}`
-              : "Ready"}
+          {state.playing
+            ? `Playing · ${state.title || "playlist"}`
+            : state.blocked
+              ? "Tap anywhere for sound"
+              : "Paused"}
         </span>
       </div>
 
@@ -201,12 +187,6 @@ export default function PlaylistEditor({ draft, update }) {
         max={100}
         suffix="%"
         onChange={(value) => update({ bgm_volume: value })}
-      />
-      <ToggleRow
-        label="Loop playlist"
-        hint="Start again from the first track after the last one"
-        checked={draft.playlist_loop !== false}
-        onChange={(value) => update({ playlist_loop: value })}
       />
       <ToggleRow
         label="Shuffle"
