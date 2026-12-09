@@ -135,7 +135,8 @@ function buildSchedule(list, lengths, shuffle) {
 
 function positionAt(now) {
   if (!schedule || !schedule.items.length) return null;
-  const elapsed = now - SYNC_EPOCH;
+  // The schedule holds seconds, so the clock is read in seconds too.
+  const elapsed = (now - SYNC_EPOCH) / 1000;
   const at = ((elapsed % schedule.total) + schedule.total) % schedule.total;
   const item = schedule.items.find((entry) => at >= entry.start && at < entry.end);
   const hit = item || schedule.items[schedule.items.length - 1];
