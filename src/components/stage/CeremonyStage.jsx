@@ -28,6 +28,8 @@ export default function CeremonyStage({
   videoKey = "",
   assets = [],
   edit = null,
+  revealMs = null,
+  revealSeed = "",
 }) {
   const t = template;
   const font = fontStack(settings?.font_family);
@@ -207,6 +209,8 @@ export default function CeremonyStage({
           assets={assets}
           color={color}
           subSize={t.sub_size}
+          revealMs={revealMs}
+          seed={revealSeed}
         />
       ) : null}
     </div>

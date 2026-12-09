@@ -1,6 +1,9 @@
+import { useMemo } from "react";
 import { Image } from "@/components/ui/image";
+import { REVEAL_FILL_MS, buildRevealPlan, fillAt } from "@/lib/reveal";
 
-const GAP = 2;
+const GAP = 1.2;
+const cqh = (value) => `${((Number(value) || 0) / 1080) * 100}cqh`;
 
 function share(votes, total) {
   if (!total) return 0;
@@ -9,10 +12,22 @@ function share(votes, total) {
 
 /**
  * One stocking per nominee: the empty art with the full art clipped from the
- * bottom to the nominee's share of the vote. Names and numbers always render.
+ * bottom to that nominee's share. With `revealMs` the fill follows the seeded
+ * plan and the numbers count up; without it (Admin preview) it shows the
+ * finished result. Names stay on screen the whole time.
  */
-export default function StockingGrid({ template, nominees, total, assets, color, subSize }) {
+export default function StockingGrid({
+  template,
+  nominees,
+  total,
+  assets,
+  color,
+  subSize,
+  revealMs = null,
+  seed = "",
+}) {
   const count = nominees.length;
+  const plan = useMemo(() => buildRevealPlan(count, seed), [count, seed]);
   if (!count) return null;
 
   const empty = assets.find((asset) => asset.id === template.stocking_empty_id);
@@ -22,10 +37,22 @@ export default function StockingGrid({ template, nominees, total, assets, color,
   const needed = count * template.stocking_w + (count - 1) * GAP;
   const width = needed > available ? (available - (count - 1) * GAP) / count : template.stocking_w;
 
+  const animating = typeof revealMs === "number";
+  const elapsed = animating ? Math.max(0, Math.min(revealMs, REVEAL_FILL_MS)) : REVEAL_FILL_MS;
+
+  const nameSize = cqh(subSize);
+  const voteSize = cqh(subSize * 0.85);
+  const percentSize = cqh(subSize * 0.95);
+
   return (
     <>
       {nominees.map((nominee, index) => {
-        const filled = share(nominee.votes, total);
+        const settled = !animating || elapsed >= REVEAL_FILL_MS;
+        const progress = settled ? 1 : fillAt(plan[index], elapsed);
+        const filled = share(nominee.votes, total) * progress;
+        const votes = settled ? nominee.votes : Math.round((nominee.votes || 0) * progress);
+        const percent = settled ? nominee.percent : Math.round((nominee.percent || 0) * progress);
+
         return (
           <div
             key={nominee.id}
@@ -63,12 +90,26 @@ export default function StockingGrid({ template, nominees, total, assets, color,
             </div>
 
             <div
-              className="mt-[1.2cqh] leading-tight"
-              style={{ color, fontSize: `${(subSize / 1080) * 100}cqh` }}
+              className="mt-[1.2cqh]"
+              style={{ color, textShadow: "0 2px 14px rgba(0,0,0,0.85)", lineHeight: 1.12 }}
             >
-              <div className="truncate font-semibold">{nominee.name}</div>
-              <div style={{ opacity: 0.72 }}>
-                {nominee.votes} votes · {nominee.percent}%
+              <div
+                style={{
+                  fontSize: nameSize,
+                  fontWeight: 600,
+                  display: "-webkit-box",
+                  WebkitLineClamp: 2,
+                  WebkitBoxOrient: "vertical",
+                  overflow: "hidden",
+                }}
+              >
+                {nominee.name}
+              </div>
+              <div style={{ fontSize: voteSize, opacity: 0.8, marginTop: "0.5cqh" }}>
+                {votes} votes
+              </div>
+              <div style={{ fontSize: percentSize, fontWeight: 700, marginTop: "0.2cqh" }}>
+                {percent}%
               </div>
             </div>
           </div>

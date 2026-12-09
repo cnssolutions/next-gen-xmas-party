@@ -9,6 +9,7 @@ import useTimeline from "@/hooks/use-timeline";
 import { phaseSeconds } from "@/lib/eventSettings";
 import { SAMPLE_AWARDS, SAMPLE_RESULTS, templateMap } from "@/lib/awards";
 import { closeVoting, openVoting } from "@/lib/show-fns";
+import { REVEAL_FILL_MS } from "@/lib/reveal";
 
 const STORE_KEY = "ngx-show-state";
 
@@ -45,12 +46,15 @@ export default function ShowEngine({ bundle, settings, start }) {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [votingStatus, setVotingStatus] = useState(bundle.votingStatus || "waiting");
+  const [revealMs, setRevealMs] = useState(0);
 
   const videoRef = useRef(null);
   const bgmRef = useRef(null);
   const hideTimer = useRef(null);
   const keepAlive = useRef([]);
   const booted = useRef(false);
+  const elapsedRef = useRef(0);
+  const anchorRef = useRef(0);
 
   const lineup = useMemo(() => {
     const list = show === "rehearsal" ? SAMPLE_AWARDS : bundle.awards;
@@ -152,6 +156,21 @@ export default function ShowEngine({ bundle, settings, start }) {
     setVotingStatus(bundle.votingStatus || "waiting");
   }, [bundle.votingStatus]);
 
+  const saveState = useCallback(() => {
+    try {
+      if (!show) {
+        window.localStorage.removeItem(STORE_KEY);
+        return;
+      }
+      window.localStorage.setItem(
+        STORE_KEY,
+        JSON.stringify({ show, index, phase, paused, revealMs: Math.round(elapsedRef.current) }),
+      );
+    } catch {
+      // storage can be blocked
+    }
+  }, [show, index, phase, paused]);
+
   useEffect(() => {
     if (booted.current) return;
     booted.current = true;
@@ -164,6 +183,9 @@ export default function ShowEngine({ bundle, settings, start }) {
       if (!raw) return;
       const saved = JSON.parse(raw);
       if (!saved?.show) return;
+      const resume = saved.phase === "results" ? Number(saved.revealMs) || 0 : 0;
+      elapsedRef.current = Math.max(0, Math.min(resume, REVEAL_FILL_MS));
+      setRevealMs(elapsedRef.current);
       setShow(saved.show);
       setIndex(saved.index || 0);
       setPhase(saved.phase || "question");
@@ -174,13 +196,36 @@ export default function ShowEngine({ bundle, settings, start }) {
   }, [start, startShow]);
 
   useEffect(() => {
-    try {
-      if (!show) window.localStorage.removeItem(STORE_KEY);
-      else window.localStorage.setItem(STORE_KEY, JSON.stringify({ show, index, phase, paused }));
-    } catch {
-      // storage can be blocked
+    saveState();
+  }, [saveState]);
+
+  // The stocking fill runs on wall-clock time, so pausing, resuming and a
+  // projector refresh all continue from the exact same point.
+  useEffect(() => {
+    if (!show) return;
+    if (phase !== "results") {
+      elapsedRef.current = 0;
+      setRevealMs(0);
+      return;
     }
-  }, [show, index, phase, paused]);
+    if (paused) return;
+
+    anchorRef.current = Date.now() - Math.min(elapsedRef.current, REVEAL_FILL_MS);
+    let frame = 0;
+    let lastSaved = elapsedRef.current;
+    const tick = () => {
+      const value = Date.now() - anchorRef.current;
+      elapsedRef.current = value;
+      setRevealMs(value);
+      if (value - lastSaved > 600) {
+        lastSaved = value;
+        saveState();
+      }
+      if (value < REVEAL_FILL_MS) frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [show, phase, paused, index, saveState]);
 
   useEffect(() => {
     const element = bgmRef.current;
@@ -306,6 +351,8 @@ export default function ShowEngine({ bundle, settings, start }) {
           videoKey={`${show}-${index}`}
           videoRef={videoRef}
           assets={bundle.assets}
+          revealMs={phase === "results" ? revealMs : null}
+          revealSeed={`${award?.uid || "award"}-${awardResult?.snapshot_id || "local"}`}
         />
       ) : (
         <EventStage settings={settings} variant="projector" />

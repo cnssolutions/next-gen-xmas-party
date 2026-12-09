@@ -174,6 +174,10 @@ export default function ShowSection({ draft, update, assets, summary, onChanged,
         <p className="text-xs text-white/30">
           The winner’s name fades in this many seconds after each reveal starts, over your reveal video.
         </p>
+        <p className="text-xs text-white/30">
+          Poll results always run the 8 second stocking fill plus a 5 second hold, so the projector uses at
+          least 13 seconds here.
+        </p>
         <SelectField
           label="Default reveal artwork"
           value={draft.default_reveal_asset_id}

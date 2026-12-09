@@ -62,7 +62,7 @@ export const DEFAULT_SETTINGS = {
   t_suspense: 2,
   t_reveal: 1,
   t_applause: 8,
-  t_results: 5,
+  t_results: 14,
   t_winner_delay: 1,
   bgm_url: "",
   bgm_volume: 35,
@@ -134,7 +134,8 @@ export function phaseSeconds(settings, phase) {
   if (phase === "suspense") return s.t_suspense;
   if (phase === "reveal") return s.t_reveal;
   if (phase === "applause") return s.t_applause;
-  if (phase === "results") return s.t_results;
+  // The results screen always runs the 8s stocking fill plus a 5s hold.
+  if (phase === "results") return Math.max(s.t_results, 13);
   return 5;
 }
 
