@@ -7,14 +7,14 @@ import { SectionCard } from "@/components/admin/AdminFields";
 import AwardRow from "@/components/admin/AwardRow";
 
 const EXAMPLE = `Most likely to show up with a coffee in their hand?
-1. Steffi
-2. Asher
-- Georgie
-- Rachel
+1. Alex
+2. Jordan
+- Sam
+- Riley
 
 Most likely to pray the longest prayer?
-Marcus
-Priya`;
+Alex & Jordan
+Sam`;
 
 function clean(record) {
   return {

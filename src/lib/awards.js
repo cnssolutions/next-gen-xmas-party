@@ -38,15 +38,20 @@ export const TEMPLATE_LABELS = {
 export const DEFAULT_TEMPLATES = {
   question: {
     key: "question",
+    font_family: "",
     art_asset_id: "",
     art_x: 4,
     art_y: 62,
     art_w: 15,
-    text_x: 7,
-    text_y: 13,
+    text_x: 5,
+    text_y: 11,
     text_w: 40,
-    text_size: 44,
-    sub_size: 27,
+    text_size: 54,
+    sub_size: 40,
+    support_size: 24,
+    line_gap: 22,
+    panel_opacity: 48,
+    panel_pad: 42,
     text_align: "left",
     text_color: "#f7efdd",
     stocking_empty_id: "",
@@ -58,15 +63,20 @@ export const DEFAULT_TEMPLATES = {
   },
   reveal: {
     key: "reveal",
+    font_family: "",
     art_asset_id: "",
-    art_x: 5,
-    art_y: 38,
-    art_w: 24,
-    text_x: 33,
-    text_y: 44,
-    text_w: 45,
-    text_size: 74,
-    sub_size: 28,
+    art_x: 50,
+    art_y: 18,
+    art_w: 30,
+    text_x: 6,
+    text_y: 32,
+    text_w: 40,
+    text_size: 88,
+    sub_size: 34,
+    support_size: 22,
+    line_gap: 18,
+    panel_opacity: 42,
+    panel_pad: 46,
     text_align: "left",
     text_color: "#f7efdd",
     stocking_empty_id: "",
@@ -78,6 +88,7 @@ export const DEFAULT_TEMPLATES = {
   },
   results: {
     key: "results",
+    font_family: "",
     art_asset_id: "",
     art_x: 3,
     art_y: 58,
@@ -87,6 +98,10 @@ export const DEFAULT_TEMPLATES = {
     text_w: 56,
     text_size: 56,
     sub_size: 40,
+    support_size: 40,
+    line_gap: 12,
+    panel_opacity: 0,
+    panel_pad: 0,
     text_align: "left",
     text_color: "#f7efdd",
     stocking_empty_id: "",
@@ -107,6 +122,10 @@ const NUMERIC_KEYS = [
   "text_w",
   "text_size",
   "sub_size",
+  "support_size",
+  "line_gap",
+  "panel_opacity",
+  "panel_pad",
   "stocking_x",
   "stocking_y",
   "stocking_w",
@@ -125,6 +144,9 @@ export function normalizeTemplate(raw, key) {
     ? merged.text_align
     : base.text_align;
   out.text_color = merged.text_color || base.text_color;
+  out.font_family = typeof merged.font_family === "string" ? merged.font_family : "";
+  out.panel_opacity = Math.min(100, Math.max(0, out.panel_opacity));
+  out.line_gap = Math.min(160, Math.max(0, out.line_gap));
   return out;
 }
 
@@ -230,78 +252,89 @@ export function parseAwardList(input) {
 
 /* -------------------------------------------------------------- rehearsal set */
 
-const SAMPLE_BLOCKS = [
-  {
-    uid: "sample-coffee",
-    question: "Most likely to show up with a coffee in their hand?",
-    results_title: "Coffee in hand",
-    nominees: [
-      { id: "sample-coffee-1", name: "Steffi", votes: 8 },
-      { id: "sample-coffee-2", name: "Asher", votes: 6 },
-      { id: "sample-coffee-3", name: "Georgie", votes: 4 },
-      { id: "sample-coffee-4", name: "Rachel", votes: 2 },
-    ],
-  },
-  {
-    uid: "sample-snacks",
-    question: "Most likely to bring the best snacks to the party?",
-    results_title: "Best snacks",
-    nominees: [
-      { id: "sample-snacks-1", name: "Marcus", votes: 7 },
-      { id: "sample-snacks-2", name: "Priya", votes: 5 },
-      { id: "sample-snacks-3", name: "Jonah", votes: 3 },
-    ],
-  },
-  {
-    uid: "sample-prayer",
-    question: "Most likely to pray the longest prayer?",
-    results_title: "Longest prayer",
-    nominees: [
-      { id: "sample-prayer-1", name: "Steffi & Rachel", votes: 6 },
-      { id: "sample-prayer-2", name: "Marcus", votes: 4 },
-      { id: "sample-prayer-3", name: "Priya", votes: 3 },
-    ],
-  },
-];
+/** Every rehearsal award carries exactly this many fake votes. */
+export const REHEARSAL_VOTES = 25;
 
-export const SAMPLE_AWARDS = SAMPLE_BLOCKS.map((block, index) => ({
-  uid: block.uid,
-  order: index,
-  question: block.question,
-  results_title: block.results_title,
-  enabled: true,
-  is_bonus: false,
-  reveal_asset_id: "",
-  nominees: block.nominees.map(({ id, name }) => ({ id, name })),
-}));
+function hashSeed(text) {
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i += 1) {
+    hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
+  }
+  return hash >>> 0;
+}
 
-export const SAMPLE_RESULTS = SAMPLE_BLOCKS.map((block, index) => {
-  const tally = withTally(block.nominees);
-  return {
-    snapshot_id: "rehearsal",
-    award_id: block.uid,
-    order: index,
-    question: block.question,
-    results_title: block.results_title,
-    is_bonus: false,
-    total_votes: tally.total,
-    tie: tally.tie,
-    nominees: tally.nominees,
+function seeded(seed) {
+  let state = seed;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
-});
+}
 
-function withTally(nominees) {
-  const total = nominees.reduce((sum, n) => sum + (n.votes || 0), 0);
-  const max = nominees.reduce((best, n) => Math.max(best, n.votes || 0), 0);
-  const tie = total > 0 && nominees.filter((n) => (n.votes || 0) === max).length > 1;
-  return {
-    total,
-    tie,
-    nominees: nominees.map((n) => ({
-      id: n.id,
-      name: n.name,
-      votes: n.votes || 0,
-      percent: total ? Math.round(((n.votes || 0) / total) * 100) : 0,
-    })),
-  };
+/** Spread the 25 rehearsal votes over the saved nominees, always with one winner. */
+export function rehearsalVotes(nominees, seed = "rehearsal") {
+  const count = nominees.length;
+  if (!count) return [];
+
+  const random = seeded(hashSeed(seed));
+  const weights = nominees.map(() => 0.45 + random());
+  const sum = weights.reduce((total, weight) => total + weight, 0);
+  const exact = weights.map((weight) => (weight / sum) * REHEARSAL_VOTES);
+  const votes = exact.map((value) => Math.floor(value));
+
+  const order = exact
+    .map((value, index) => ({ index, fraction: value - Math.floor(value) }))
+    .sort((a, b) => b.fraction - a.fraction);
+  let left = REHEARSAL_VOTES - votes.reduce((total, value) => total + value, 0);
+  for (let step = 0; left > 0; step += 1, left -= 1) {
+    votes[order[step % order.length].index] += 1;
+  }
+
+  // A clear winner keeps the reveal honest: no accidental rehearsal tie.
+  const max = Math.max(...votes);
+  const top = votes.reduce((list, value, index) => (value === max ? [...list, index] : list), []);
+  if (top.length > 1) {
+    votes[top[0]] += 1;
+    const donor = votes.findIndex((value, index) => value > 0 && !top.includes(index));
+    votes[donor >= 0 ? donor : top[1]] -= 1;
+  }
+  return votes;
+}
+
+/**
+ * Rehearsal runs the lineup saved in Admin, in show order, with a stable set of
+ * fake votes. Nothing here touches ballots, saved results or live totals.
+ */
+export function buildRehearsal(awards, seed = "rehearsal") {
+  const ordered = sortAwards(rows(awards))
+    .filter((award) => award.enabled !== false)
+    .sort((a, b) => (a.is_bonus ? 1 : 0) - (b.is_bonus ? 1 : 0));
+
+  const results = ordered.map((award, index) => {
+    const names = award.nominees || [];
+    const votes = rehearsalVotes(names, `${seed}-${award.uid}`);
+    const total = votes.reduce((sum, value) => sum + value, 0);
+    const max = votes.reduce((best, value) => Math.max(best, value), 0);
+    const tie = total > 0 && votes.filter((value) => value === max).length > 1;
+    return {
+      snapshot_id: "rehearsal",
+      award_id: award.uid,
+      order: index,
+      question: award.question,
+      results_title: award.results_title || award.question,
+      is_bonus: !!award.is_bonus,
+      total_votes: total,
+      tie,
+      nominees: names.map((nominee, i) => ({
+        id: nominee.id,
+        name: nominee.name,
+        votes: votes[i] || 0,
+        percent: total ? Math.round(((votes[i] || 0) / total) * 100) : 0,
+      })),
+    };
+  });
+
+  return { awards: ordered, results };
 }

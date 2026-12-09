@@ -6,6 +6,10 @@
       "type": "string",
       "description": "question | reveal | results"
     },
+    "font_family": {
+      "type": "string",
+      "description": "Empty follows the event font"
+    },
     "art_asset_id": {
       "type": "string"
     },
@@ -29,10 +33,27 @@
     },
     "text_size": {
       "type": "number",
-      "description": "px on a 1080 tall stage"
+      "description": "Headline px on a 1080 tall stage"
     },
     "sub_size": {
-      "type": "number"
+      "type": "number",
+      "description": "Nominee or award title px on a 1080 tall stage"
+    },
+    "support_size": {
+      "type": "number",
+      "description": "Supporting text px on a 1080 tall stage"
+    },
+    "line_gap": {
+      "type": "number",
+      "description": "Spacing between rows and columns, px on a 1080 tall stage"
+    },
+    "panel_opacity": {
+      "type": "number",
+      "description": "0-100 backdrop strength behind the text"
+    },
+    "panel_pad": {
+      "type": "number",
+      "description": "Backdrop padding px on a 1080 tall stage"
     },
     "text_align": {
       "type": "string",

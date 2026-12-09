@@ -23,6 +23,7 @@ export default function StockingGrid({
   assets,
   color,
   subSize,
+  supportSize,
   revealMs = null,
   seed = "",
 }) {
@@ -40,9 +41,10 @@ export default function StockingGrid({
   const animating = typeof revealMs === "number";
   const elapsed = animating ? Math.max(0, Math.min(revealMs, REVEAL_FILL_MS)) : REVEAL_FILL_MS;
 
+  const support = Number(supportSize) || subSize;
   const nameSize = cqh(subSize);
-  const voteSize = cqh(subSize * 0.85);
-  const percentSize = cqh(subSize * 0.95);
+  const voteSize = cqh(support * 0.9);
+  const percentSize = cqh(support);
 
   return (
     <>

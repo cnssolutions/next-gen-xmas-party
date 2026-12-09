@@ -71,6 +71,14 @@ export default {
   			mono: ['var(--font-mono)']
   		},
   		keyframes: {
+  			'stage-rise': {
+  				'0%': { opacity: '0', transform: 'translateY(2.4cqh) scale(0.97)' },
+  				'100%': { opacity: '1', transform: 'translateY(0) scale(1)' }
+  			},
+  			'stage-glow': {
+  				'0%, 100%': { opacity: '0.55' },
+  				'50%': { opacity: '0.9' }
+  			},
   			'accordion-down': {
   				from: {
   					height: '0'
@@ -89,6 +97,8 @@ export default {
   			}
   		},
   		animation: {
+  			'stage-rise': 'stage-rise 0.7s cubic-bezier(0.2, 0.7, 0.2, 1) both',
+  			'stage-glow': 'stage-glow 3.6s ease-in-out infinite',
   			'accordion-down': 'accordion-down 0.2s ease-out',
   			'accordion-up': 'accordion-up 0.2s ease-out'
   		}

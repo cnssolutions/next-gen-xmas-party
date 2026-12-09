@@ -3,7 +3,9 @@ import { fontStack } from "@/lib/eventSettings";
 import DraggableBox from "@/components/stage/DraggableBox";
 import StockingGrid from "@/components/stage/StockingGrid";
 import TreeOverlay from "@/components/stage/TreeOverlay";
-import { Image } from "@/components/ui/image";
+import TextPanel from "@/components/stage/TextPanel";
+import QuestionScene from "@/components/stage/QuestionScene";
+import RevealScene from "@/components/stage/RevealScene";
 
 const cqh = (px) => `${((Number(px) || 0) / 1080) * 100}cqh`;
 
@@ -32,15 +34,15 @@ export default function CeremonyStage({
   revealSeed = "",
 }) {
   const t = template;
-  const font = fontStack(settings?.font_family);
+  const font = fontStack(t.font_family || settings?.font_family);
   const color = t.text_color || "#f7efdd";
+  const accent = settings?.accent_color || "#c9a45f";
   const art =
     artAsset ||
     (artUrl ? { url: artUrl, id: "override" } : assets.find((asset) => asset.id === t.art_asset_id));
 
   const isResults = phase === "results";
   const isReveal = phase === "reveal" || phase === "applause";
-  const textMin = { minHeight: "7cqh" };
 
   return (
     <div
@@ -119,55 +121,55 @@ export default function CeremonyStage({
       >
         <div
           style={{
-            ...textMin,
+            minHeight: "7cqh",
             fontFamily: font,
             color,
             textAlign: t.text_align,
             lineHeight: 1.12,
           }}
         >
-          {isResults ? (
-            <>
-              <div style={{ fontSize: cqh(t.text_size), fontWeight: 600 }}>
-                {result?.results_title || question || "Results"}
-              </div>
-              <div style={{ fontSize: cqh(t.sub_size), opacity: 0.75, marginTop: "1cqh" }}>
-                {result?.total_votes ?? 0} votes cast
-                {result?.tie ? " · it’s a tie!" : ""}
-              </div>
-            </>
-          ) : isReveal ? (
-            <>
-              {winnerName ? (
-                <>
-                  <div style={{ fontSize: cqh(t.sub_size * 0.8), opacity: 0.65 }}>
-                    {result?.results_title || question}
-                  </div>
-                  <div
-                    style={{
-                      fontSize: cqh(t.text_size),
-                      fontWeight: 600,
-                      marginTop: "1.4cqh",
-                      letterSpacing: "-0.01em",
-                    }}
-                  >
-                    {winnerName}
-                  </div>
-                </>
-              ) : null}
-            </>
-          ) : (
-            <>
-              <div style={{ fontSize: cqh(t.text_size), fontWeight: 600 }}>{question}</div>
-              <div style={{ marginTop: "2.4cqh", display: "grid", gap: "1.1cqh" }}>
-                {nominees.map((nominee) => (
-                  <div key={nominee.id} style={{ fontSize: cqh(t.sub_size), opacity: 0.88 }}>
-                    {nominee.name}
-                  </div>
-                ))}
-              </div>
-            </>
-          )}
+          <TextPanel
+            variant={isReveal ? "glow" : "card"}
+            opacity={t.panel_opacity}
+            pad={t.panel_pad}
+            accent={accent}
+          >
+            {isResults ? (
+              <>
+                <div style={{ fontSize: cqh(t.text_size), fontWeight: 600 }}>
+                  {result?.results_title || question || "Results"}
+                </div>
+                <div
+                  style={{
+                    fontSize: cqh(t.support_size || t.sub_size),
+                    opacity: 0.75,
+                    marginTop: "1cqh",
+                  }}
+                >
+                  {result?.total_votes ?? 0} votes cast
+                  {result?.tie ? " · it’s a tie!" : ""}
+                </div>
+              </>
+            ) : isReveal ? (
+              <RevealScene
+                template={t}
+                title={result?.results_title || question}
+                winnerName={winnerName}
+                color={color}
+                accent={accent}
+                font={font}
+              />
+            ) : (
+              <QuestionScene
+                template={t}
+                question={question}
+                nominees={nominees}
+                color={color}
+                accent={accent}
+                font={font}
+              />
+            )}
+          </TextPanel>
         </div>
       </DraggableBox>
 
@@ -209,6 +211,7 @@ export default function CeremonyStage({
           assets={assets}
           color={color}
           subSize={t.sub_size}
+          supportSize={t.support_size || t.sub_size}
           revealMs={revealMs}
           seed={revealSeed}
         />

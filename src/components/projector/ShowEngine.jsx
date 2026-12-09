@@ -7,7 +7,7 @@ import ShowControls from "@/components/projector/ShowControls";
 import WaitingBar from "@/components/projector/WaitingBar";
 import useTimeline from "@/hooks/use-timeline";
 import { phaseSeconds } from "@/lib/eventSettings";
-import { SAMPLE_AWARDS, SAMPLE_RESULTS, templateMap } from "@/lib/awards";
+import { buildRehearsal, templateMap } from "@/lib/awards";
 import { closeVoting, openVoting } from "@/lib/show-fns";
 import { REVEAL_FILL_MS } from "@/lib/reveal";
 
@@ -56,19 +56,21 @@ export default function ShowEngine({ bundle, settings, start }) {
   const elapsedRef = useRef(0);
   const anchorRef = useRef(0);
 
-  const lineup = useMemo(() => {
-    const list = show === "rehearsal" ? SAMPLE_AWARDS : bundle.awards;
-    return [...list].sort((a, b) => (a.is_bonus ? 1 : 0) - (b.is_bonus ? 1 : 0));
-  }, [show, bundle.awards]);
+  // Rehearsal runs the saved lineup with stable fake votes, never sample names.
+  const rehearsal = useMemo(() => buildRehearsal(bundle.awards), [bundle.awards]);
 
-  const results = show === "rehearsal" ? SAMPLE_RESULTS : bundle.results;
+  const lineup = useMemo(() => {
+    const list = show === "rehearsal" ? rehearsal.awards : bundle.awards;
+    return [...list].sort((a, b) => (a.is_bonus ? 1 : 0) - (b.is_bonus ? 1 : 0));
+  }, [show, bundle.awards, rehearsal.awards]);
+
+  const results = show === "rehearsal" ? rehearsal.results : bundle.results;
   const templates = useMemo(() => templateMap(bundle.templates), [bundle.templates]);
 
   const preload = useCallback(
-    (kind) => {
-      const source = kind === "rehearsal" ? SAMPLE_AWARDS : bundle.awards;
+    () => {
       const urls = new Set();
-      for (const item of source) {
+      for (const item of bundle.awards) {
         const id = item.reveal_asset_id || settings.default_reveal_asset_id;
         const asset = bundle.assets.find((entry) => entry.id === id);
         if (asset) urls.add(asset.url);
@@ -86,12 +88,11 @@ export default function ShowEngine({ bundle, settings, start }) {
 
   const startShow = useCallback(
     (kind) => {
-      const list = kind === "rehearsal" ? SAMPLE_AWARDS : bundle.awards;
-      if (!list.length) {
-        toast.error(kind === "live" ? "Add awards in Admin first." : "Nothing to rehearse yet.");
+      if (!bundle.awards.length) {
+        toast.error("Add awards in Admin first.");
         return;
       }
-      preload(kind);
+      preload();
       setShow(kind);
       setIndex(0);
       setPhase("question");

@@ -315,6 +315,7 @@ export const saveAwards = createServerFn({ method: "POST" })
 
 const templateSchema = z.object({
   key: z.enum(["question", "reveal", "results"]),
+  font_family: z.string().max(60),
   art_asset_id: z.string().max(80),
   art_x: z.number(),
   art_y: z.number(),
@@ -324,6 +325,10 @@ const templateSchema = z.object({
   text_w: z.number(),
   text_size: z.number(),
   sub_size: z.number(),
+  support_size: z.number(),
+  line_gap: z.number(),
+  panel_opacity: z.number(),
+  panel_pad: z.number(),
   text_align: z.enum(["left", "center", "right"]),
   text_color: z.string().max(24),
   stocking_empty_id: z.string().max(80),

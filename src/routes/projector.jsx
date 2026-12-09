@@ -27,6 +27,7 @@ function ProjectorPage() {
   useEffect(() => {
     let unsubSettings = () => {};
     let unsubState = () => {};
+    let unsubTemplates = () => {};
     try {
       unsubSettings = base44.entities.EventSettings.subscribe((event) => {
         if (!event?.data || event.type === "delete") return;
@@ -36,12 +37,16 @@ function ProjectorPage() {
       unsubState = base44.entities.ShowState.subscribe(() => {
         router.invalidate();
       });
+      unsubTemplates = base44.entities.StageTemplate.subscribe(() => {
+        router.invalidate();
+      });
     } catch {
       // live updates are a bonus; the loaded bundle still plays
     }
     return () => {
       unsubSettings();
       unsubState();
+      unsubTemplates();
     };
   }, [router]);
 

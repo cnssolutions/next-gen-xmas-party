@@ -5,6 +5,7 @@ import CeremonyStage from "@/components/stage/CeremonyStage";
 import AssetSlot from "@/components/admin/AssetSlot";
 import { SectionCard } from "@/components/admin/AdminFields";
 import { saveTemplate } from "@/lib/show-fns";
+import { FONT_OPTIONS } from "@/lib/eventSettings";
 import {
   DEFAULT_TEMPLATES,
   TEMPLATE_KEYS,
@@ -12,6 +13,16 @@ import {
   normalizeTemplate,
   templateMap,
 } from "@/lib/awards";
+
+const REGULAR_NAMES = ["Steffi", "Asher", "Georgie", "Rachel"];
+const LONG_NAMES = ["Steffi & Rachel", "Asher Montgomery", "Georgie", "Rachel Whitfield"];
+const PREVIEW_VOTES = [8, 6, 4, 2];
+
+const SIZE_LABELS = {
+  question: { text: "Question size", sub: "Nominee name size", support: "Label size" },
+  reveal: { text: "Winner name size", sub: "Award title size", support: "Eyebrow size" },
+  results: { text: "Results title size", sub: "Nominee name size", support: "Votes + % size" },
+};
 
 function Num({ label, value, onChange, step = 1 }) {
   return (
@@ -28,13 +39,10 @@ function Num({ label, value, onChange, step = 1 }) {
   );
 }
 
-function sampleScene(key, longName) {
-  const names = longName
-    ? ["Steffi & Rachel", "Asher Montgomery", "Georgie"]
-    : ["Steffi", "Asher", "Georgie", "Rachel"];
-  const votes = [8, 6, 4, 2];
-  const nominees = names.map((name, index) => ({ id: `sample-${index}`, name }));
-  const total = votes.slice(0, names.length).reduce((sum, value) => sum + value, 0);
+function previewScene(longName) {
+  const names = longName ? LONG_NAMES : REGULAR_NAMES;
+  const total = PREVIEW_VOTES.reduce((sum, value) => sum + value, 0);
+  const nominees = names.map((name, index) => ({ id: `preview-${index}`, name }));
   return {
     question: "Most likely to show up with a coffee in their hand?",
     nominees,
@@ -44,10 +52,10 @@ function sampleScene(key, longName) {
       total_votes: total,
       tie: false,
       nominees: names.map((name, index) => ({
-        id: `sample-${index}`,
+        id: `preview-${index}`,
         name,
-        votes: votes[index],
-        percent: Math.round((votes[index] / total) * 100),
+        votes: PREVIEW_VOTES[index],
+        percent: Math.round((PREVIEW_VOTES[index] / total) * 100),
       })),
     },
   };
@@ -62,7 +70,8 @@ export default function StudioSection({ settings, templates, assets, onAssets, o
   const [saving, setSaving] = useState(false);
 
   const template = draft[activeKey];
-  const scene = useMemo(() => sampleScene(activeKey, longName), [activeKey, longName]);
+  const labels = SIZE_LABELS[activeKey];
+  const scene = useMemo(() => previewScene(longName), [longName]);
 
   const patch = (changes) => {
     setDraft((current) => ({
@@ -71,25 +80,37 @@ export default function StudioSection({ settings, templates, assets, onAssets, o
     }));
   };
 
-  const save = async () => {
+  const persist = async (next) => {
     setSaving(true);
     try {
-      await saveTemplateFn({ data: { template } });
-      toast.success("Template saved. Every award that uses it is updated.");
+      await saveTemplateFn({ data: { template: next } });
+      toast.success(`${TEMPLATE_LABELS[activeKey]} saved. The projector uses it now.`);
       onTemplates?.();
     } catch {
-      toast.error("Could not save this template.");
+      toast.error("Could not save this scene.");
     } finally {
       setSaving(false);
     }
+  };
+
+  // Reset restores the layout and type, but keeps your uploaded artwork.
+  const reset = async () => {
+    const next = {
+      ...DEFAULT_TEMPLATES[activeKey],
+      art_asset_id: template.art_asset_id,
+      stocking_empty_id: template.stocking_empty_id,
+      stocking_full_id: template.stocking_full_id,
+    };
+    setDraft((current) => ({ ...current, [activeKey]: next }));
+    await persist(next);
   };
 
   const addAsset = (asset) => onAssets?.((current) => [...current, asset]);
 
   return (
     <SectionCard
-      title="Overlay and media studio"
-      description="One 16:9 stage shared with the projector. Drag the artwork or the live text, or type exact positions."
+      title="Scene studio"
+      description="Three scenes, one 16:9 stage shared with the projector. Drag on the stage or type exact values, then save each scene."
     >
       <div className="flex flex-wrap gap-1.5">
         {TEMPLATE_KEYS.map((key) => (
@@ -113,14 +134,18 @@ export default function StudioSection({ settings, templates, assets, onAssets, o
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-[10px] uppercase tracking-[0.14em] text-white/30">
-          {selected === "art" ? "Artwork selected" : selected === "stockings" ? "Stockings selected" : "Live text selected"}
+          {selected === "art"
+            ? "Overlay selected"
+            : selected === "stockings"
+              ? "Stockings selected"
+              : "Live text selected"}
         </p>
         <button
           type="button"
           onClick={() => setLongName((value) => !value)}
           className="rounded-full border border-white/15 px-3 py-1 text-[10px] uppercase tracking-[0.12em] text-white/50 transition hover:text-white"
         >
-          {longName ? "Long duo preview" : "Sample name"}
+          {longName ? "Preview: long names + duo" : "Preview: regular names"}
         </button>
       </div>
 
@@ -138,6 +163,125 @@ export default function StudioSection({ settings, templates, assets, onAssets, o
             showTree={false}
             edit={{ selected, onSelect: setSelected, onPatch: patch }}
           />
+        </div>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="block">
+          <span className="mb-1 block text-[10px] uppercase tracking-[0.14em] text-white/40">
+            Font family
+          </span>
+          <select
+            value={template.font_family || ""}
+            onChange={(event) => patch({ font_family: event.target.value })}
+            className="w-full rounded-lg border border-white/12 bg-white/[0.04] px-2.5 py-1.5 text-xs text-[#f7efdd] outline-none focus:border-[#c9a45f]/60"
+          >
+            <option value="" className="bg-[#0b1a14]">
+              Event font ({settings?.font_family || "Lora"})
+            </option>
+            {FONT_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value} className="bg-[#0b1a14]">
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label className="block">
+          <span className="mb-1 block text-[10px] uppercase tracking-[0.14em] text-white/40">
+            Font colour
+          </span>
+          <input
+            type="color"
+            value={template.text_color}
+            onChange={(event) => patch({ text_color: event.target.value })}
+            className="h-[30px] w-full cursor-pointer rounded-lg border border-white/12 bg-transparent p-0.5"
+          />
+        </label>
+      </div>
+
+      <div>
+        <p className="mb-1.5 text-[10px] uppercase tracking-[0.16em] text-white/40">Type sizes</p>
+        <div className="grid grid-cols-3 gap-2">
+          <Num label={labels.text} value={template.text_size} onChange={(v) => patch({ text_size: v })} />
+          <Num label={labels.sub} value={template.sub_size} onChange={(v) => patch({ sub_size: v })} />
+          <Num
+            label={labels.support}
+            value={template.support_size}
+            onChange={(v) => patch({ support_size: v })}
+          />
+        </div>
+      </div>
+
+      <div>
+        <p className="mb-1.5 text-[10px] uppercase tracking-[0.16em] text-white/40">Text position</p>
+        <div className="grid grid-cols-4 gap-2">
+          <Num label="X %" value={template.text_x} onChange={(v) => patch({ text_x: v })} />
+          <Num label="Y %" value={template.text_y} onChange={(v) => patch({ text_y: v })} />
+          <Num label="Width %" value={template.text_w} onChange={(v) => patch({ text_w: v })} />
+          <Num label="Spacing" value={template.line_gap} onChange={(v) => patch({ line_gap: v })} />
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[10px] uppercase tracking-[0.14em] text-white/35">Align</span>
+        {["left", "center", "right"].map((align) => (
+          <button
+            key={align}
+            type="button"
+            onClick={() => patch({ text_align: align })}
+            className={`rounded-full px-3 py-1 text-[10px] uppercase tracking-[0.12em] transition ${
+              template.text_align === align
+                ? "bg-[#c9a45f] text-[#12241b]"
+                : "border border-white/12 text-white/45 hover:text-white"
+            }`}
+          >
+            {align}
+          </button>
+        ))}
+      </div>
+
+      <div>
+        <p className="mb-1.5 text-[10px] uppercase tracking-[0.16em] text-white/40">
+          Readable backdrop
+        </p>
+        <div className="grid grid-cols-2 gap-2">
+          <Num
+            label="Strength %"
+            value={template.panel_opacity}
+            onChange={(v) => patch({ panel_opacity: Math.min(100, Math.max(0, v)) })}
+          />
+          <Num label="Padding" value={template.panel_pad} onChange={(v) => patch({ panel_pad: v })} />
+        </div>
+      </div>
+
+      <AssetSlot
+        label={
+          activeKey === "reveal"
+            ? "Reveal overlay"
+            : activeKey === "results"
+              ? "Decorative overlay"
+              : "Scene overlay"
+        }
+        kind="image"
+        allowVideo
+        value={template.art_asset_id}
+        assets={assets}
+        onChange={(id) => patch({ art_asset_id: id })}
+        onCreated={addAsset}
+        hint={
+          activeKey === "reveal"
+            ? "Transparent PNG or a one-shot MP4, e.g. the coffee cup. It sits behind the text."
+            : "Transparent PNG or a one-shot MP4"
+        }
+      />
+
+      <div>
+        <p className="mb-1.5 text-[10px] uppercase tracking-[0.16em] text-white/40">Overlay</p>
+        <div className="grid grid-cols-3 gap-2">
+          <Num label="X %" value={template.art_x} onChange={(v) => patch({ art_x: v })} />
+          <Num label="Y %" value={template.art_y} onChange={(v) => patch({ art_y: v })} />
+          <Num label="Width %" value={template.art_w} onChange={(v) => patch({ art_w: v })} />
         </div>
       </div>
 
@@ -164,48 +308,6 @@ export default function StudioSection({ settings, templates, assets, onAssets, o
         </div>
       ) : null}
 
-      <AssetSlot
-        label={activeKey === "results" ? "Decorative overlay" : "Artwork / overlay"}
-        kind="image"
-        allowVideo
-        value={template.art_asset_id}
-        assets={assets}
-        onChange={(id) => patch({ art_asset_id: id })}
-        onCreated={addAsset}
-        hint="Transparent PNG or a one-shot MP4"
-      />
-
-      <div>
-        <p className="mb-1.5 text-[10px] uppercase tracking-[0.16em] text-white/40">Artwork</p>
-        <div className="grid grid-cols-3 gap-2">
-          <Num label="X %" value={template.art_x} onChange={(v) => patch({ art_x: v })} />
-          <Num label="Y %" value={template.art_y} onChange={(v) => patch({ art_y: v })} />
-          <Num label="Width %" value={template.art_w} onChange={(v) => patch({ art_w: v })} />
-        </div>
-      </div>
-
-      <div>
-        <p className="mb-1.5 text-[10px] uppercase tracking-[0.16em] text-white/40">Live text</p>
-        <div className="grid grid-cols-3 gap-2">
-          <Num label="X %" value={template.text_x} onChange={(v) => patch({ text_x: v })} />
-          <Num label="Y %" value={template.text_y} onChange={(v) => patch({ text_y: v })} />
-          <Num label="Width %" value={template.text_w} onChange={(v) => patch({ text_w: v })} />
-          <Num label="Text size" value={template.text_size} onChange={(v) => patch({ text_size: v })} />
-          <Num label="Sub size" value={template.sub_size} onChange={(v) => patch({ sub_size: v })} />
-          <label className="block">
-            <span className="mb-1 block text-[10px] uppercase tracking-[0.14em] text-white/40">
-              Colour
-            </span>
-            <input
-              type="color"
-              value={template.text_color}
-              onChange={(event) => patch({ text_color: event.target.value })}
-              className="h-[30px] w-full cursor-pointer rounded-lg border border-white/12 bg-transparent p-0.5"
-            />
-          </label>
-        </div>
-      </div>
-
       {activeKey === "results" ? (
         <div>
           <p className="mb-1.5 text-[10px] uppercase tracking-[0.16em] text-white/40">Stockings</p>
@@ -219,31 +321,17 @@ export default function StudioSection({ settings, templates, assets, onAssets, o
       ) : null}
 
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-[10px] uppercase tracking-[0.14em] text-white/35">Align</span>
-        {["left", "center", "right"].map((align) => (
-          <button
-            key={align}
-            type="button"
-            onClick={() => patch({ text_align: align })}
-            className={`rounded-full px-3 py-1 text-[10px] uppercase tracking-[0.12em] transition ${
-              template.text_align === align
-                ? "bg-[#c9a45f] text-[#12241b]"
-                : "border border-white/12 text-white/45 hover:text-white"
-            }`}
-          >
-            {align}
-          </button>
-        ))}
         <button
           type="button"
-          onClick={() => setDraft((current) => ({ ...current, [activeKey]: { ...DEFAULT_TEMPLATES[activeKey] } }))}
-          className="ml-auto rounded-full border border-white/15 px-3 py-1 text-[10px] uppercase tracking-[0.12em] text-white/45 transition hover:text-white"
+          onClick={reset}
+          disabled={saving}
+          className="ml-auto rounded-full border border-white/15 px-3 py-1 text-[10px] uppercase tracking-[0.12em] text-white/45 transition hover:text-white disabled:opacity-40"
         >
           Reset to default
         </button>
         <button
           type="button"
-          onClick={save}
+          onClick={() => persist(template)}
           disabled={saving}
           className="rounded-full bg-[#c9a45f] px-4 py-1.5 text-[11px] font-semibold text-[#12241b] transition hover:brightness-105 disabled:opacity-40"
         >
