@@ -42,13 +42,15 @@ function Preview({ asset }) {
 }
 
 /** Upload, preview, replace, remove or reuse one studio asset. */
-export default function AssetSlot({ label, kind = "image", value, assets, onChange, onCreated, hint }) {
+export default function AssetSlot({ label, kind = "image", value, assets, onChange, onCreated, hint, allowVideo = false }) {
   const createAssetFn = useServerFn(createAsset);
   const inputRef = useRef(null);
   const [busy, setBusy] = useState(false);
 
   const current = assets.find((asset) => asset.id === value) || null;
-  const options = assets.filter((asset) => asset.kind === kind);
+  const options = assets.filter((asset) =>
+    allowVideo ? asset.kind !== "audio" : asset.kind === kind,
+  );
 
   const upload = async (file) => {
     if (!file) return;
@@ -100,7 +102,9 @@ export default function AssetSlot({ label, kind = "image", value, assets, onChan
       <input
         ref={inputRef}
         type="file"
-        accept={kind === "image" ? "image/*" : kind === "video" ? "video/*" : "audio/*"}
+        accept={
+          allowVideo ? "image/*,video/*" : kind === "image" ? "image/*" : kind === "video" ? "video/*" : "audio/*"
+        }
         className="hidden"
         onChange={(event) => upload(event.target.files?.[0])}
       />

@@ -241,7 +241,7 @@ export const closeVoting = createServerFn({ method: "POST" })
       };
     });
 
-    await base44.entities.AwardResult.deleteMany({});
+    await base44.entities.AwardResult.deleteMany({ snapshot_id: { $exists: true } });
     if (results.length) await base44.entities.AwardResult.bulkCreate(results);
 
     const state = await ensureState(base44);

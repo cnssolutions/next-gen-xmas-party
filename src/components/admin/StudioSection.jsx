@@ -167,11 +167,12 @@ export default function StudioSection({ settings, templates, assets, onAssets, o
       <AssetSlot
         label={activeKey === "results" ? "Decorative overlay" : "Artwork / overlay"}
         kind="image"
+        allowVideo
         value={template.art_asset_id}
         assets={assets}
         onChange={(id) => patch({ art_asset_id: id })}
         onCreated={addAsset}
-        hint="Transparent PNG keeps its transparency"
+        hint="Transparent PNG or a one-shot MP4"
       />
 
       <div>

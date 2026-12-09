@@ -7,6 +7,28 @@ import { isUsableGuestUrl, normalizeSettings } from "@/lib/eventSettings";
 import ContentSection from "@/components/admin/ContentSection";
 import MediaSection from "@/components/admin/MediaSection";
 import AppearanceSection from "@/components/admin/AppearanceSection";
+import AwardsSection from "@/components/admin/AwardsSection";
+import StudioSection from "@/components/admin/StudioSection";
+import ShowSection from "@/components/admin/ShowSection";
+import { getHostSummary, getStudio } from "@/lib/show-fns";
+
+const TABS = [
+  { key: "content", label: "Content" },
+  { key: "media", label: "Media" },
+  { key: "appearance", label: "Appearance" },
+  { key: "awards", label: "Awards" },
+  { key: "studio", label: "Studio" },
+  { key: "show", label: "Show" },
+];
+
+const TAB_HINTS = {
+  content: "The welcome copy, the guest confirmation and which pieces show on the big screen.",
+  media: "The fireplace video and its fallback still, used on the welcome screen and the projector.",
+  appearance: "The guest link, QR code, typography, colours and the wall panel.",
+  awards: "Paste your questions and nominees, then reorder, disable or mark one bonus question.",
+  studio: "Upload your overlays and place the artwork and live text on the shared 16:9 stage.",
+  show: "Run the ceremony: voting, rehearsal, live playback, timings, sound and the tree.",
+};
 
 /** The published app's own /join address, never a preview or localhost. */
 function defaultGuestUrl() {
@@ -47,10 +69,46 @@ function NotAnAdmin() {
 function AdminWorkspace() {
   const loadSettings = useServerFn(getEventSettings);
   const persistSettings = useServerFn(saveEventSettings);
+  const loadStudio = useServerFn(getStudio);
+  const loadSummary = useServerFn(getHostSummary);
   const [draft, setDraft] = useState(null);
   const [saved, setSaved] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [tab, setTab] = useState("content");
+  const [templates, setTemplates] = useState([]);
+  const [assets, setAssets] = useState([]);
+  const [summary, setSummary] = useState(null);
+
+  const refreshHost = () => {
+    loadSummary()
+      .then(setSummary)
+      .catch(() => {});
+  };
+
+  const refreshStudio = () => {
+    loadStudio()
+      .then((studio) => {
+        setTemplates(studio.templates || []);
+        setAssets(studio.assets || []);
+      })
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    let alive = true;
+    Promise.all([loadStudio(), loadSummary()])
+      .then(([studio, host]) => {
+        if (!alive) return;
+        setTemplates(studio.templates || []);
+        setAssets(studio.assets || []);
+        setSummary(host);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [loadStudio, loadSummary]);
 
   useEffect(() => {
     let alive = true;
@@ -138,11 +196,25 @@ function AdminWorkspace() {
         </div>
       </div>
 
-      <div className="mx-auto max-w-5xl px-4 pt-8 sm:px-8">
-        <p className="max-w-2xl text-sm leading-relaxed text-white/40">
-          Arrival and setup only: the welcome screen, the guest page and the projector. Saved changes
-          go live on the public screens; previews show what you are editing right now.
-        </p>
+      <div className="mx-auto max-w-5xl px-4 pt-6 sm:px-8">
+        <div className="flex flex-wrap gap-1.5">
+          {TABS.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => setTab(item.key)}
+              className={`rounded-full px-3.5 py-1.5 text-[10px] uppercase tracking-[0.16em] transition ${
+                tab === item.key
+                  ? "bg-[#c9a45f] text-[#12241b]"
+                  : "border border-white/12 text-white/45 hover:text-white"
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+
+        <p className="mt-4 max-w-2xl text-sm leading-relaxed text-white/40">{TAB_HINTS[tab]}</p>
 
         {loading || !draft ? (
           <div className="mt-6 space-y-4">
@@ -155,9 +227,29 @@ function AdminWorkspace() {
           </div>
         ) : (
           <div className="mt-6 space-y-5">
-            <ContentSection draft={draft} update={update} />
-            <MediaSection draft={draft} update={update} />
-            <AppearanceSection draft={draft} update={update} />
+            {tab === "content" ? <ContentSection draft={draft} update={update} /> : null}
+            {tab === "media" ? <MediaSection draft={draft} update={update} /> : null}
+            {tab === "appearance" ? <AppearanceSection draft={draft} update={update} /> : null}
+            {tab === "awards" ? <AwardsSection assets={assets} onSaved={refreshHost} /> : null}
+            {tab === "studio" ? (
+              <StudioSection
+                settings={saved || draft}
+                templates={templates}
+                assets={assets}
+                onAssets={setAssets}
+                onTemplates={refreshStudio}
+              />
+            ) : null}
+            {tab === "show" ? (
+              <ShowSection
+                draft={draft}
+                update={update}
+                assets={assets}
+                summary={summary}
+                onChanged={refreshHost}
+                dirty={dirty}
+              />
+            ) : null}
           </div>
         )}
       </div>

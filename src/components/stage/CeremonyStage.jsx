@@ -23,15 +23,18 @@ export default function CeremonyStage({
   star = false,
   showTree = false,
   artUrl = "",
+  artAsset = null,
+  videoRef = null,
+  videoKey = "",
   assets = [],
   edit = null,
 }) {
   const t = template;
   const font = fontStack(settings?.font_family);
   const color = t.text_color || "#f7efdd";
-  const art = artUrl
-    ? { url: artUrl, id: "override" }
-    : assets.find((asset) => asset.id === t.art_asset_id);
+  const art =
+    artAsset ||
+    (artUrl ? { url: artUrl, id: "override" } : assets.find((asset) => asset.id === t.art_asset_id));
 
   const isResults = phase === "results";
   const isReveal = phase === "reveal" || phase === "applause";
@@ -66,16 +69,33 @@ export default function CeremonyStage({
           editable={!!edit}
           selected={edit?.selected === "art"}
           onSelect={() => edit?.onSelect?.("art")}
-          onChange={(patch) => edit?.onPatch?.(patch)}
+          onChange={(patch) =>
+            edit?.onPatch?.({
+              ...(patch.x !== undefined ? { art_x: patch.x } : {}),
+              ...(patch.y !== undefined ? { art_y: patch.y } : {}),
+              ...(patch.w !== undefined ? { art_w: patch.w } : {}),
+            })
+          }
           label="Artwork"
         >
-          <Image
-            src={art.url}
-            alt=""
-            fittingType="fit"
-            className="h-auto w-full object-contain"
-            style={{ maxHeight: "60cqh" }}
-          />
+          {art.kind === "video" ? (
+            <video
+              key={videoKey || art.url}
+              ref={videoRef}
+              src={art.url}
+              playsInline
+              preload="auto"
+              className="h-auto w-full object-contain"
+              style={{ maxHeight: "60cqh" }}
+            />
+          ) : (
+            <img
+              src={art.url}
+              alt=""
+              className="h-auto w-full object-contain"
+              style={{ maxHeight: "60cqh" }}
+            />
+          )}
         </DraggableBox>
       ) : null}
 
@@ -86,7 +106,13 @@ export default function CeremonyStage({
         editable={!!edit}
         selected={edit?.selected === "text"}
         onSelect={() => edit?.onSelect?.("text")}
-        onChange={(patch) => edit?.onPatch?.(patch)}
+        onChange={(patch) =>
+          edit?.onPatch?.({
+            ...(patch.x !== undefined ? { text_x: patch.x } : {}),
+            ...(patch.y !== undefined ? { text_y: patch.y } : {}),
+            ...(patch.w !== undefined ? { text_w: patch.w } : {}),
+          })
+        }
         label="Live text"
       >
         <div

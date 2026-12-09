@@ -112,7 +112,7 @@ function UrlSlot({ label, kind, value, assets, onChange, hint }) {
   );
 }
 
-export default function ShowSection({ draft, update, assets, summary, onChanged }) {
+export default function ShowSection({ draft, update, assets, summary, onChanged, dirty }) {
   const [testing, setTesting] = useState(false);
 
   const testAudio = () => {
@@ -139,6 +139,11 @@ export default function ShowSection({ draft, update, assets, summary, onChanged 
 
   return (
     <div className="space-y-5">
+      {dirty ? (
+        <p className="rounded-xl border border-amber-300/30 bg-amber-300/10 px-4 py-2.5 text-xs text-amber-200/90">
+          You have unsaved settings. Save them before starting a rehearsal so the projector uses them.
+        </p>
+      ) : null}
       <HostBar summary={summary} onChanged={onChanged} />
 
       <SectionCard
