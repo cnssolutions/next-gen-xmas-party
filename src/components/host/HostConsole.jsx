@@ -146,8 +146,8 @@ export default function HostConsole() {
           <Chip label="Joined in total" value={String(counts.joined)} />
           <Chip
             label="Music"
-            value={state?.musicMuted ? "Muted" : "Playing"}
-            good={!state?.musicMuted}
+            value={state?.musicPaused ? "Paused" : state?.musicMuted ? "Muted" : "Playing"}
+            good={!state?.musicMuted && !state?.musicPaused}
           />
         </section>
 
@@ -242,6 +242,15 @@ export default function HostConsole() {
             className={`${BTN} w-full ${state?.musicMuted ? GOLD : SOFT}`}
           >
             {state?.musicMuted ? "Unmute music" : "Mute music"}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => run("set_music_paused", !state?.musicPaused)}
+            disabled={!!busy}
+            className={`${BTN} mt-2 w-full ${state?.musicPaused ? GOLD : SOFT}`}
+          >
+            {state?.musicPaused ? "Resume music" : "Pause music"}
           </button>
         </section>
 

@@ -7,21 +7,43 @@ import { getServerTime } from "@/lib/server-fns";
 import { getShowState } from "@/lib/show-fns";
 import * as music from "@/lib/musicSync";
 
+/** Only a desktop computer plays the playlist; phones and tablets stay silent. */
+function playsHere() {
+  const ua = navigator.userAgent || "";
+  const phone = /Android|iPhone|iPod|Windows Phone|Opera Mini|IEMobile|Mobile/i.test(ua);
+  const tablet =
+    /iPad|Tablet|PlayBook|Silk/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  return !phone && !tablet;
+}
+
 /**
- * The app's only music player. It lives above every page, so the welcome page,
- * the join screen, the projector and the admin all hear the same synced loop.
- * The sound button sits above every overlay, so anyone can mute or unmute at
- * any moment, including mid-show on a phone.
+ * The projector's music. It is mounted on the projector page alone, so no other
+ * screen loads an audio player, and it is removed when the projector closes.
  */
-export default function GlobalMusic() {
+export default function ProjectorMusic() {
+  const [allowed, setAllowed] = useState(false);
+
+  useEffect(() => {
+    setAllowed(playsHere());
+  }, []);
+
+  if (!allowed) return null;
+  return <MusicEngine />;
+}
+
+function MusicEngine() {
   const [settings, setSettings] = useState(null);
   const [state, setState] = useState(music.getState());
+  const [roomReady, setRoomReady] = useState(false);
   const serverTime = useServerFn(getServerTime);
   const loadShow = useServerFn(getShowState);
 
   useEffect(() => music.subscribe(setState), []);
 
-  // One clock for every device, so no screen can drift from the others.
+  // Closing or leaving the projector stops its music for good.
+  useEffect(() => () => music.release(), []);
+
+  // One clock for the projector, so the track position is never guessed.
   useEffect(() => {
     serverTime()
       .then((ms) => {
@@ -30,11 +52,33 @@ export default function GlobalMusic() {
       .catch(() => {});
   }, [serverTime]);
 
-  // The host's mute button silences every screen without stopping the track.
-  // A live subscription carries it, so nothing polls for it.
+  // The host's mute and pause come from the shared show state, live.
   useEffect(() => {
     let alive = true;
     let unsubscribe = () => {};
+
+    const apply = (muted, paused, pausedAt, shift) => {
+      music.setMuted(!!muted);
+      music.setRoomPause(!!paused, Number(pausedAt) || 0, Number(shift) || 0);
+    };
+
+    loadShow()
+      .then((result) => {
+        if (!alive || !result?.state) return;
+        if (Number.isFinite(result.serverNow)) {
+          music.setClockOffset(result.serverNow - Date.now());
+        }
+        apply(
+          result.state.musicMuted,
+          result.state.musicPaused,
+          result.state.musicPausedAt,
+          result.state.musicShiftMs,
+        );
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (alive) setRoomReady(true);
+      });
 
     loadShow()
       .then((result) => {
@@ -42,28 +86,26 @@ export default function GlobalMusic() {
         if (Number.isFinite(result.serverNow)) {
           music.setClockOffset(result.serverNow - Date.now());
         }
-        music.setMuted(!!result.state?.musicMuted);
-        music.setRoomPause(
-          !!result.state?.musicPaused,
-          Number(result.state?.musicPausedAt) || 0,
-          Number(result.state?.musicShiftMs) || 0,
-        );
+        if (result.state) apply(result.state);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (alive) setRoomReady(true);
+      });
 
     try {
       unsubscribe = base44.entities.ShowState.subscribe((event) => {
         if (!event?.data || event.type === "delete") return;
         if (event.data.key !== "live") return;
-        music.setMuted(!!event.data.music_muted);
-        music.setRoomPause(
-          !!event.data.music_paused,
-          Number(event.data.music_paused_at) || 0,
-          Number(event.data.music_shift_ms) || 0,
+        apply(
+          event.data.music_muted,
+          event.data.music_paused,
+          event.data.music_paused_at,
+          event.data.music_shift_ms,
         );
       });
     } catch {
-      // the initial read still applies the host's mute
+      // the initial read still applies the host's mute and pause
     }
 
     return () => {
@@ -94,7 +136,7 @@ export default function GlobalMusic() {
         apply(event.data);
       });
     } catch {
-      // live updates are a bonus; the loaded playlist still plays
+      // the loaded playlist still plays without live updates
     }
 
     return () => {
@@ -107,12 +149,17 @@ export default function GlobalMusic() {
     if (!settings) return;
     const list = music.musicTracks(settings);
     music.setVolume((Number(settings.bgm_volume) || 0) / 100);
-    music.configure(list, !!settings.playlist_shuffle).then(() => {
-      if (list.length) music.play();
-    });
+    music.configure(list, !!settings.playlist_shuffle);
   }, [settings]);
 
-  // The first tap or key press anywhere is what lets a browser start audio.
+  // Playback starts only once the room's mute and pause are known, so a paused
+  // or muted room never gets a burst of sound on load.
+  useEffect(() => {
+    if (!roomReady || !settings) return;
+    if (music.musicTracks(settings).length) music.play();
+  }, [roomReady, settings]);
+
+  // The first tap or key press is what lets a browser start audio at all.
   useEffect(() => {
     if (!state.blocked) return undefined;
     const retry = () => music.play();
@@ -123,16 +170,6 @@ export default function GlobalMusic() {
       window.removeEventListener("keydown", retry);
     };
   }, [state.blocked]);
-
-  // Returning to a hidden tab can leave the clock ahead of the audio.
-  useEffect(() => {
-    const resync = () => {
-      if (document.visibilityState !== "visible") return;
-      if (music.getState().playing) music.play();
-    };
-    document.addEventListener("visibilitychange", resync);
-    return () => document.removeEventListener("visibilitychange", resync);
-  }, []);
 
   if (!state.total) return null;
 

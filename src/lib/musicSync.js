@@ -383,6 +383,31 @@ export function stop() {
   emit();
 }
 
+/** Leaving the projector stops its music and drops the player entirely. */
+export function release() {
+  playing = false;
+  blocked = false;
+  activeIndex = -1;
+  configKey = "";
+  schedule = null;
+  tracks = [];
+  if (timer) {
+    window.clearInterval(timer);
+    timer = null;
+  }
+  if (el) {
+    try {
+      el.pause();
+      el.removeAttribute("src");
+      el.load();
+    } catch {
+      // nothing to release
+    }
+    el = null;
+  }
+  emit();
+}
+
 export function setVolume(value) {
   volume = Math.max(0, Math.min(1, Number(value) || 0));
   if (el) el.volume = level();
