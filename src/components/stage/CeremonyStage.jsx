@@ -1,0 +1,188 @@
+import HeroMedia from "@/components/event/HeroMedia";
+import { fontStack } from "@/lib/eventSettings";
+import DraggableBox from "@/components/stage/DraggableBox";
+import StockingGrid from "@/components/stage/StockingGrid";
+import TreeOverlay from "@/components/stage/TreeOverlay";
+import { Image } from "@/components/ui/image";
+
+const cqh = (px) => `${((Number(px) || 0) / 1080) * 100}cqh`;
+
+/**
+ * The one 16:9 ceremony stage: Admin preview and projector both render this.
+ * All artwork and text sit at template percentages, so they line up at any size.
+ */
+export default function CeremonyStage({
+  settings,
+  template,
+  phase = "question",
+  question = "",
+  nominees = [],
+  winnerName = "",
+  result = null,
+  lights = 0,
+  star = false,
+  showTree = false,
+  artUrl = "",
+  assets = [],
+  edit = null,
+}) {
+  const t = template;
+  const font = fontStack(settings?.font_family);
+  const color = t.text_color || "#f7efdd";
+  const art = artUrl
+    ? { url: artUrl, id: "override" }
+    : assets.find((asset) => asset.id === t.art_asset_id);
+
+  const isResults = phase === "results";
+  const isReveal = phase === "reveal" || phase === "applause";
+  const textMin = { minHeight: "7cqh" };
+
+  return (
+    <div
+      className="relative h-full w-full overflow-hidden bg-[#0b1a14]"
+      style={{ containerType: "size" }}
+    >
+      <HeroMedia
+        videoUrl={settings?.video_url}
+        posterUrl={settings?.poster_url}
+        className="absolute inset-0 h-full w-full"
+      />
+      {settings?.dimming > 0 ? (
+        <div
+          className="pointer-events-none absolute inset-0"
+          style={{ background: `rgba(4,10,8,${(settings.dimming / 100).toFixed(3)})` }}
+        />
+      ) : null}
+
+      {showTree ? (
+        <TreeOverlay url={settings?.tree_url} lights={lights} star={star} />
+      ) : null}
+
+      {art?.url ? (
+        <DraggableBox
+          x={t.art_x}
+          y={t.art_y}
+          w={t.art_w}
+          editable={!!edit}
+          selected={edit?.selected === "art"}
+          onSelect={() => edit?.onSelect?.("art")}
+          onChange={(patch) => edit?.onPatch?.(patch)}
+          label="Artwork"
+        >
+          <Image
+            src={art.url}
+            alt=""
+            fittingType="fit"
+            className="h-auto w-full object-contain"
+            style={{ maxHeight: "60cqh" }}
+          />
+        </DraggableBox>
+      ) : null}
+
+      <DraggableBox
+        x={t.text_x}
+        y={t.text_y}
+        w={t.text_w}
+        editable={!!edit}
+        selected={edit?.selected === "text"}
+        onSelect={() => edit?.onSelect?.("text")}
+        onChange={(patch) => edit?.onPatch?.(patch)}
+        label="Live text"
+      >
+        <div
+          style={{
+            ...textMin,
+            fontFamily: font,
+            color,
+            textAlign: t.text_align,
+            lineHeight: 1.12,
+          }}
+        >
+          {isResults ? (
+            <>
+              <div style={{ fontSize: cqh(t.text_size), fontWeight: 600 }}>
+                {result?.results_title || question || "Results"}
+              </div>
+              <div style={{ fontSize: cqh(t.sub_size), opacity: 0.75, marginTop: "1cqh" }}>
+                {result?.total_votes ?? 0} votes cast
+                {result?.tie ? " · it’s a tie!" : ""}
+              </div>
+            </>
+          ) : isReveal ? (
+            <>
+              {winnerName ? (
+                <>
+                  <div style={{ fontSize: cqh(t.sub_size * 0.8), opacity: 0.65 }}>
+                    {result?.results_title || question}
+                  </div>
+                  <div
+                    style={{
+                      fontSize: cqh(t.text_size),
+                      fontWeight: 600,
+                      marginTop: "1.4cqh",
+                      letterSpacing: "-0.01em",
+                    }}
+                  >
+                    {winnerName}
+                  </div>
+                </>
+              ) : null}
+            </>
+          ) : (
+            <>
+              <div style={{ fontSize: cqh(t.text_size), fontWeight: 600 }}>{question}</div>
+              <div style={{ marginTop: "2.4cqh", display: "grid", gap: "1.1cqh" }}>
+                {nominees.map((nominee) => (
+                  <div key={nominee.id} style={{ fontSize: cqh(t.sub_size), opacity: 0.88 }}>
+                    {nominee.name}
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      </DraggableBox>
+
+      {isResults ? (
+        <DraggableBox
+          x={t.stocking_x}
+          y={t.stocking_y}
+          w={t.stocking_w}
+          editable={!!edit}
+          selected={edit?.selected === "stockings"}
+          onSelect={() => edit?.onSelect?.("stockings")}
+          onChange={(patch) => {
+            const next = { ...patch };
+            if (next.x !== undefined) {
+              next.stocking_x = next.x;
+              delete next.x;
+            }
+            if (next.y !== undefined) {
+              next.stocking_y = next.y;
+              delete next.y;
+            }
+            if (next.w !== undefined) {
+              next.stocking_w = next.w;
+              delete next.w;
+            }
+            edit?.onPatch?.(next);
+          }}
+          label="Stockings"
+        >
+          <div className="relative w-full" style={{ height: `${t.stocking_h}cqh` }} />
+        </DraggableBox>
+      ) : null}
+
+      {isResults ? (
+        <StockingGrid
+          template={t}
+          nominees={result?.nominees || []}
+          total={result?.total_votes || 0}
+          assets={assets}
+          color={color}
+          subSize={t.sub_size}
+        />
+      ) : null}
+    </div>
+  );
+}

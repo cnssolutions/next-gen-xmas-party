@@ -1,0 +1,94 @@
+{
+  "name": "StageTemplate",
+  "type": "object",
+  "properties": {
+    "key": {
+      "type": "string",
+      "description": "question | reveal | results"
+    },
+    "art_asset_id": {
+      "type": "string"
+    },
+    "art_x": {
+      "type": "number"
+    },
+    "art_y": {
+      "type": "number"
+    },
+    "art_w": {
+      "type": "number"
+    },
+    "text_x": {
+      "type": "number"
+    },
+    "text_y": {
+      "type": "number"
+    },
+    "text_w": {
+      "type": "number"
+    },
+    "text_size": {
+      "type": "number",
+      "description": "px on a 1080 tall stage"
+    },
+    "sub_size": {
+      "type": "number"
+    },
+    "text_align": {
+      "type": "string",
+      "enum": [
+        "left",
+        "center",
+        "right"
+      ],
+      "enumColors": [
+        "gray",
+        "blue",
+        "purple"
+      ],
+      "default": "left"
+    },
+    "text_color": {
+      "type": "string"
+    },
+    "stocking_empty_id": {
+      "type": "string"
+    },
+    "stocking_full_id": {
+      "type": "string"
+    },
+    "stocking_x": {
+      "type": "number"
+    },
+    "stocking_y": {
+      "type": "number"
+    },
+    "stocking_w": {
+      "type": "number"
+    },
+    "stocking_h": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "key"
+  ],
+  "rls": {
+    "read": {},
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

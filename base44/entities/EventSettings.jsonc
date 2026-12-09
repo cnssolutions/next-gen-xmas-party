@@ -4,36 +4,28 @@
   "properties": {
     "config_key": {
       "type": "string",
-      "default": "main",
-      "description": "Singleton key for the event configuration"
+      "default": "main"
     },
     "heading": {
-      "type": "string",
-      "description": "Welcome heading on the fireplace wall"
+      "type": "string"
     },
     "description": {
-      "type": "string",
-      "description": "Welcome description under the heading"
+      "type": "string"
     },
     "qr_caption": {
-      "type": "string",
-      "description": "Caption under the QR code"
+      "type": "string"
     },
     "join_button_label": {
-      "type": "string",
-      "description": "Label of the join button on phones"
+      "type": "string"
     },
     "status_text": {
-      "type": "string",
-      "description": "Waiting status pill text"
+      "type": "string"
     },
     "join_heading": {
-      "type": "string",
-      "description": "Heading on the guest confirmation page"
+      "type": "string"
     },
     "join_message": {
-      "type": "string",
-      "description": "Message on the guest confirmation page"
+      "type": "string"
     },
     "show_qr": {
       "type": "boolean",
@@ -52,16 +44,13 @@
       "default": true
     },
     "video_url": {
-      "type": "string",
-      "description": "Fireplace loop"
+      "type": "string"
     },
     "poster_url": {
-      "type": "string",
-      "description": "Still image used as poster and fallback"
+      "type": "string"
     },
     "guest_url": {
-      "type": "string",
-      "description": "Published /join address encoded into the QR"
+      "type": "string"
     },
     "qr_size": {
       "type": "number",
@@ -118,6 +107,66 @@
         "purple"
       ],
       "default": "below"
+    },
+    "mode": {
+      "type": "string",
+      "enum": [
+        "manual",
+        "timer"
+      ],
+      "enumColors": [
+        "blue",
+        "green"
+      ],
+      "default": "timer"
+    },
+    "t_nominees": {
+      "type": "number",
+      "default": 7
+    },
+    "t_suspense": {
+      "type": "number",
+      "default": 2
+    },
+    "t_reveal": {
+      "type": "number",
+      "default": 1
+    },
+    "t_applause": {
+      "type": "number",
+      "default": 8
+    },
+    "t_results": {
+      "type": "number",
+      "default": 5
+    },
+    "t_winner_delay": {
+      "type": "number",
+      "default": 1
+    },
+    "bgm_url": {
+      "type": "string"
+    },
+    "bgm_volume": {
+      "type": "number",
+      "default": 35
+    },
+    "winner_sound_url": {
+      "type": "string"
+    },
+    "winner_volume": {
+      "type": "number",
+      "default": 70
+    },
+    "tree_enabled": {
+      "type": "boolean",
+      "default": false
+    },
+    "tree_url": {
+      "type": "string"
+    },
+    "default_reveal_asset_id": {
+      "type": "string"
     }
   },
   "required": [

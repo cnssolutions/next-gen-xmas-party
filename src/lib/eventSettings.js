@@ -56,6 +56,21 @@ export const DEFAULT_SETTINGS = {
   text_align: "left",
   dimming: 0,
   mobile_layout: "below",
+  // Ceremony
+  mode: "timer",
+  t_nominees: 7,
+  t_suspense: 2,
+  t_reveal: 1,
+  t_applause: 8,
+  t_results: 5,
+  t_winner_delay: 1,
+  bgm_url: "",
+  bgm_volume: 35,
+  winner_sound_url: "",
+  winner_volume: 70,
+  tree_enabled: false,
+  tree_url: "",
+  default_reveal_asset_id: "",
 };
 
 const clampNumber = (value, fallback, min, max) => {
@@ -95,7 +110,32 @@ export function normalizeSettings(raw) {
     panel_width: clampNumber(merged.panel_width, DEFAULT_SETTINGS.panel_width, 25, 70),
     panel_padding: clampNumber(merged.panel_padding, DEFAULT_SETTINGS.panel_padding, 16, 140),
     dimming: clampNumber(merged.dimming, DEFAULT_SETTINGS.dimming, 0, 80),
+    mode: merged.mode === "manual" ? "manual" : "timer",
+    t_nominees: clampNumber(merged.t_nominees, DEFAULT_SETTINGS.t_nominees, 1, 120),
+    t_suspense: clampNumber(merged.t_suspense, DEFAULT_SETTINGS.t_suspense, 0, 60),
+    t_reveal: clampNumber(merged.t_reveal, DEFAULT_SETTINGS.t_reveal, 0, 60),
+    t_applause: clampNumber(merged.t_applause, DEFAULT_SETTINGS.t_applause, 0, 120),
+    t_results: clampNumber(merged.t_results, DEFAULT_SETTINGS.t_results, 1, 120),
+    t_winner_delay: clampNumber(merged.t_winner_delay, DEFAULT_SETTINGS.t_winner_delay, 0, 30),
+    bgm_url: text("bgm_url"),
+    winner_sound_url: text("winner_sound_url"),
+    tree_url: text("tree_url"),
+    default_reveal_asset_id: text("default_reveal_asset_id"),
+    bgm_volume: clampNumber(merged.bgm_volume, DEFAULT_SETTINGS.bgm_volume, 0, 100),
+    winner_volume: clampNumber(merged.winner_volume, DEFAULT_SETTINGS.winner_volume, 0, 100),
+    tree_enabled: !!merged.tree_enabled,
   };
+}
+
+/** Seconds each phase holds, in show order. */
+export function phaseSeconds(settings, phase) {
+  const s = settings || DEFAULT_SETTINGS;
+  if (phase === "question") return s.t_nominees;
+  if (phase === "suspense") return s.t_suspense;
+  if (phase === "reveal") return s.t_reveal;
+  if (phase === "applause") return s.t_applause;
+  if (phase === "results") return s.t_results;
+  return 5;
 }
 
 export function fontStack(name) {

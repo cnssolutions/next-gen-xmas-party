@@ -1,0 +1,64 @@
+{
+  "name": "Ballot",
+  "type": "object",
+  "properties": {
+    "browser_key": {
+      "type": "string",
+      "description": "Anonymous ballot id kept in the guest browser"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "submitted"
+      ],
+      "enumColors": [
+        "gray",
+        "green"
+      ],
+      "default": "submitted"
+    },
+    "submitted_at": {
+      "type": "string"
+    },
+    "picks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "award_id": {
+            "type": "string"
+          },
+          "nominee_id": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "required": [
+    "browser_key"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

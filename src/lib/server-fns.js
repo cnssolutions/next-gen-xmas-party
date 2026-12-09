@@ -31,6 +31,20 @@ const EDITABLE_KEYS = [
   "text_align",
   "dimming",
   "mobile_layout",
+  "mode",
+  "t_nominees",
+  "t_suspense",
+  "t_reveal",
+  "t_applause",
+  "t_results",
+  "t_winner_delay",
+  "bgm_url",
+  "bgm_volume",
+  "winner_sound_url",
+  "winner_volume",
+  "tree_enabled",
+  "tree_url",
+  "default_reveal_asset_id",
 ];
 
 function pickEditable(settings) {
@@ -77,6 +91,20 @@ const settingsSchema = z.object({
   text_align: z.string().max(16),
   dimming: z.number(),
   mobile_layout: z.string().max(16),
+  mode: z.string().max(16),
+  t_nominees: z.number(),
+  t_suspense: z.number(),
+  t_reveal: z.number(),
+  t_applause: z.number(),
+  t_results: z.number(),
+  t_winner_delay: z.number(),
+  bgm_url: z.string().max(1200),
+  bgm_volume: z.number(),
+  winner_sound_url: z.string().max(1200),
+  winner_volume: z.number(),
+  tree_enabled: z.boolean(),
+  tree_url: z.string().max(1200),
+  default_reveal_asset_id: z.string().max(80),
 });
 
 /** Admin only: enforced here as well as in the Admin screen and the entity rules. */
