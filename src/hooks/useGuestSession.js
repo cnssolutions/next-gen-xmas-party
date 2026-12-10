@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { base44 } from "@/api/base44Client";
-import { closeTab, deviceKey, leaveNow, openTab, sendLeave } from "@/lib/presence";
+import { deviceKey, leaveNow } from "@/lib/presence";
 import { withRetry } from "@/lib/retry";
 import { getGuestContext, joinEvent, presenceBeat } from "@/lib/show-fns";
 
@@ -37,20 +37,26 @@ export default function useGuestSession() {
   const aliveRef = useRef(true);
   const syncTimer = useRef(null);
   const inFlight = useRef(false);
+  const startedAt = useRef(0);
   const syncRef = useRef(() => Promise.resolve());
 
   const sync = useCallback(async () => {
     const key = keyRef.current;
-    if (!key || inFlight.current) return;
+    if (!key) return;
+    // A request that never answers on a bad phone signal must not lock the screen
+    // for good: after a few seconds the next poll is allowed through.
+    if (inFlight.current && Date.now() - startedAt.current < 9000) return;
     inFlight.current = true;
+    startedAt.current = Date.now();
     try {
       const result = await withRetry(() => syncFn({ data: { browser_key: key } }));
       if (!aliveRef.current) return;
       failsRef.current = 0;
       lastSyncRef.current = Date.now();
-      // A blip in one read must never send a joined guest back to the join form.
-      if (result?.joined || !joinedRef.current) {
-        joinedRef.current = !!result?.joined;
+      // The server answers with this guest's real row, looking it up directly when
+      // the shared list is a moment behind, so the screen always follows it.
+      if (result) {
+        joinedRef.current = !!result.joined;
         setContext(result);
       }
       setStatus("connected");
@@ -79,13 +85,13 @@ export default function useGuestSession() {
     aliveRef.current = true;
     const key = deviceKey();
     keyRef.current = key;
-    const tabId = openTab();
     syncRef.current();
 
-    const onHide = () => {
-      if (closeTab(tabId) === 0) sendLeave(key);
-    };
-    window.addEventListener("pagehide", onHide);
+    // Nothing is sent on the way out. A phone fires the same "page is closing"
+    // event when the screen locks or another app is opened, and dropping the
+    // guest then would ask a guest who is still at the party to type their name
+    // again. The heartbeat window covers real departures, and Leave is the only
+    // deliberate goodbye.
 
     let unsubscribe = () => {};
     try {
@@ -123,7 +129,6 @@ export default function useGuestSession() {
 
     return () => {
       aliveRef.current = false;
-      window.removeEventListener("pagehide", onHide);
       document.removeEventListener("visibilitychange", onVisible);
       window.clearInterval(beat);
       window.clearInterval(poll);

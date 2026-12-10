@@ -120,7 +120,7 @@ const RECENT_MS = 90000;
  */
 const PUBLIC_TTL = 1200;
 const STATE_TTL = 800;
-const PEOPLE_TTL = 8000;
+const PEOPLE_TTL = 5000;
 const BALLOTS_TTL = 3500;
 const AWARDS_TTL = 120000;
 const BUNDLE_TTL = 2000;
@@ -418,9 +418,17 @@ async function buildGuestContext(base44, browserKey) {
     readPeopleCached(base44),
     readBallotsCached(base44),
   ]);
-  const participant = browserKey
+  // The room's list is shared and a few seconds old, so a guest who has just
+  // joined or just reloaded can be missing from it. Their own row is worth one
+  // direct read: otherwise a guest who is still at the party is sent back to the
+  // name form, which is what made a phone need a refresh and a re-join.
+  let participant = browserKey
     ? people.find((row) => row.browser_key === browserKey) || null
     : null;
+  if (!participant && browserKey) {
+    const mine = await listAll(base44, "Participant", { ...LIVE_QUERY, browser_key: browserKey }, 3);
+    participant = mine[0] || null;
+  }
   const ballot = participant
     ? ballots.find((row) => row.browser_key === browserKey) || null
     : null;
