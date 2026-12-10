@@ -53,7 +53,14 @@ export default function ShowEngine({ bundle, settings, start }) {
 
   useEffect(() => {
     let alive = true;
+    let running = false;
+    let again = false;
     const poll = async () => {
+      if (running) {
+        again = true;
+        return;
+      }
+      running = true;
       try {
         const result = await loadState();
         if (!alive || !result) return;
@@ -66,10 +73,17 @@ export default function ShowEngine({ bundle, settings, start }) {
         }
       } catch {
         // the next poll retries
+      } finally {
+        running = false;
+        // A change that landed mid-request is fetched straight away.
+        if (again) {
+          again = false;
+          poll();
+        }
       }
     };
     poll();
-    const id = window.setInterval(poll, 1000);
+    const id = window.setInterval(poll, 2000);
 
     // A host tap lands on the screen at once instead of on the next poll.
     let unsubscribe = () => {};

@@ -91,32 +91,34 @@ async function readResults(base44) {
 
 const LIVE_QUERY = { namespace: { $ne: SIM } };
 
-async function findParticipant(base44, browserKey) {
-  if (!browserKey) return null;
-  const list = await listAll(base44, "Participant", { ...LIVE_QUERY, browser_key: browserKey }, 3);
-  return list[0] || null;
-}
-
-async function findBallot(base44, browserKey) {
-  if (!browserKey) return null;
-  const list = await listAll(base44, "Ballot", { ...LIVE_QUERY, browser_key: browserKey }, 3);
-  return list[0] || null;
-}
-
 /* --------------------------------------------------------------- presence */
 
 /** A device stays counted for this long after its last heartbeat. */
 const ACTIVE_MS = 75000;
 /** A welcome message only lives this long after the guest actually joined. */
 const RECENT_MS = 90000;
-/** Every screen's poll lands on this cache, so 50 phones cost one read. */
-const PUBLIC_TTL = 700;
+/**
+ * Every screen's poll lands on these caches, so a room full of phones costs one
+ * read, not one per phone. The workspace allows only a small number of entity
+ * calls per minute for the whole app, so these windows are deliberately generous:
+ * a host tap still lands instantly, because it clears the caches itself.
+ */
+const PUBLIC_TTL = 1000;
+const STATE_TTL = 3000;
+const PEOPLE_TTL = 6000;
+const BALLOTS_TTL = 5000;
+const AWARDS_TTL = 120000;
+const RESULTS_TTL = 20000;
+const LINEUP_TTL = 60000;
+const SETTINGS_TTL = 60000;
 let publicCache = { at: 0, value: null };
 let stateCache = { at: 0, value: null };
 let lineupCache = { at: 0, value: null };
 let settingsCache = { at: 0, value: null };
 let ballotsCache = { at: 0, value: null };
 let peopleCache = { at: 0, value: null };
+let awardsCache = { at: 0, value: null };
+let resultsCache = { at: 0, value: null };
 
 function forgetCaches() {
   publicCache = { at: 0, value: null };
@@ -124,24 +126,41 @@ function forgetCaches() {
   lineupCache = { at: 0, value: null };
   ballotsCache = { at: 0, value: null };
   peopleCache = { at: 0, value: null };
+  awardsCache = { at: 0, value: null };
+  resultsCache = { at: 0, value: null };
+}
+
+/** The questions and the saved reveals barely ever change while the show runs. */
+async function readAwardsCached(base44) {
+  if (awardsCache.value && Date.now() - awardsCache.at < AWARDS_TTL) return awardsCache.value;
+  const list = await readAwards(base44);
+  awardsCache = { at: Date.now(), value: list };
+  return list;
+}
+
+async function readResultsCached(base44) {
+  if (resultsCache.value && Date.now() - resultsCache.at < RESULTS_TTL) return resultsCache.value;
+  const list = await readResults(base44);
+  resultsCache = { at: Date.now(), value: list };
+  return list;
 }
 
 async function readStateCached(base44) {
-  if (stateCache.value && Date.now() - stateCache.at < 1000) return stateCache.value;
+  if (stateCache.value && Date.now() - stateCache.at < STATE_TTL) return stateCache.value;
   const record = await readState(base44);
   stateCache = { at: Date.now(), value: record };
   return record;
 }
 
 async function readLineup(base44) {
-  if (lineupCache.value && Date.now() - lineupCache.at < 15000) return lineupCache.value;
-  const lineup = showLineup(await readAwards(base44));
+  if (lineupCache.value && Date.now() - lineupCache.at < LINEUP_TTL) return lineupCache.value;
+  const lineup = showLineup(await readAwardsCached(base44));
   lineupCache = { at: Date.now(), value: lineup };
   return lineup;
 }
 
 async function readSettingsCached(base44) {
-  if (settingsCache.value && Date.now() - settingsCache.at < 10000) return settingsCache.value;
+  if (settingsCache.value && Date.now() - settingsCache.at < SETTINGS_TTL) return settingsCache.value;
   const settings = await readSettings(base44);
   settingsCache = { at: Date.now(), value: settings };
   return settings;
@@ -149,7 +168,7 @@ async function readSettingsCached(base44) {
 
 /** The room's ballots, read once and shared by every screen polling at once. */
 async function readBallotsCached(base44) {
-  if (ballotsCache.value && Date.now() - ballotsCache.at < 1200) return ballotsCache.value;
+  if (ballotsCache.value && Date.now() - ballotsCache.at < BALLOTS_TTL) return ballotsCache.value;
   const list = await listAll(base44, "Ballot", LIVE_QUERY, 3000);
   ballotsCache = { at: Date.now(), value: list };
   return list;
@@ -157,7 +176,7 @@ async function readBallotsCached(base44) {
 
 /** The room's devices, same idea: one read serves the host, the screen and the guests. */
 async function readPeopleCached(base44) {
-  if (peopleCache.value && Date.now() - peopleCache.at < 1200) return peopleCache.value;
+  if (peopleCache.value && Date.now() - peopleCache.at < PEOPLE_TTL) return peopleCache.value;
   const list = await listAll(base44, "Participant", LIVE_QUERY, 500);
   peopleCache = { at: Date.now(), value: list };
   return list;
@@ -206,7 +225,20 @@ function readPresence(list) {
     const held = byDevice.get(key);
     if (!held || seenMs(row) > seenMs(held)) byDevice.set(key, row);
   }
-  const devices = [...byDevice.values()];
+  const all = [...byDevice.values()];
+  // A phone that reloaded without storage leaves a stale ghost under the same
+  // name. Hide the ghost, but never merge two guests who are both here.
+  const activeNames = new Set(
+    all
+      .filter((row) => seenMs(row) >= cutoff)
+      .map((row) => String(row.display_name || "").trim().toLowerCase())
+      .filter(Boolean),
+  );
+  const devices = all.filter(
+    (row) =>
+      seenMs(row) >= cutoff ||
+      !activeNames.has(String(row.display_name || "").trim().toLowerCase()),
+  );
   const active = devices.filter((row) => seenMs(row) >= cutoff);
   // A welcome message belongs to a guest who is here right now: it appears with
   // their count, and it disappears the moment they leave or their presence expires.
@@ -219,7 +251,7 @@ function readPresence(list) {
       name: row.display_name || "A guest",
       at: row.joined_at || "",
     }));
-  return { active: active.length, total: devices.length, recent };
+  return { active: active.length, total: devices.length, recent, devices };
 }
 
 /**
@@ -232,7 +264,9 @@ let beatFlushAt = 0;
 async function flushBeats(base44, force = false) {
   if (!beatKeys.size) return;
   const now = Date.now();
-  if (!force && now - beatFlushAt < 4000) return;
+  // One write covers the whole room, and the active window is 75s, so a slower
+  // flush costs nothing and keeps the app well inside its write budget.
+  if (!force && now - beatFlushAt < 8000) return;
   beatFlushAt = now;
   const keys = [...beatKeys].slice(0, 400);
   keys.forEach((key) => beatKeys.delete(key));
@@ -310,7 +344,11 @@ export const getShowState = createServerFn({ method: "GET" }).handler(async ({ c
 
   const value = {
     state: pub,
-    presence: pub.welcomeMessages ? presence : { ...presence, recent: [] },
+    presence: {
+      active: presence.active,
+      total: presence.total,
+      recent: pub.welcomeMessages ? presence.recent : [],
+    },
     participants: presence.active,
     recentJoins: pub.welcomeMessages ? presence.recent : [],
     votes,
@@ -486,14 +524,20 @@ export const submitBallot = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     const base44 = context.getBase44().asServiceRole;
-    const settings = await readSettingsCached(base44);
+    // A vote is the busiest call of the night, so it reads only what it must and
+    // leans on the shared room caches for everything else: one query per vote.
+    const [settings, people, ballots, lineup] = await Promise.all([
+      readSettingsCached(base44),
+      readPeopleCached(base44),
+      readBallotsCached(base44),
+      readLineup(base44),
+    ]);
     const pub = effectiveState(toPublicState(await readState(base44)), settings);
     if (pub.votingStatus !== "open") return { ok: false, reason: "closed" };
 
-    const participant = await findParticipant(base44, data.browser_key);
+    const participant = people.find((row) => row.browser_key === data.browser_key) || null;
     if (!participant) return { ok: false, reason: "join" };
 
-    const lineup = showLineup(await readAwards(base44));
     const allowed = new Map(
       lineup.map((award) => [
         award.uid,
@@ -501,7 +545,7 @@ export const submitBallot = createServerFn({ method: "POST" })
       ]),
     );
 
-    const ballot = await findBallot(base44, data.browser_key);
+    const ballot = ballots.find((row) => row.browser_key === data.browser_key) || null;
     const merged = new Map((ballot?.picks || []).map((pick) => [pick.award_id, pick.nominee_id]));
     const liveAwardUid =
       pub.currentAwardUid || lineup[pub.index]?.uid || "";
@@ -590,12 +634,13 @@ export const getHostSummary = createServerFn({ method: "GET" })
     assertAdmin(context);
     const base44 = context.getBase44().asServiceRole;
     const [record, participants, ballots, awards, results, settings] = await Promise.all([
-      // The host's own screen reads the state fresh, so a tap shows up at once.
-      readState(base44),
+      // Every host action clears these caches, so the summary still reflects a
+      // tap at once while a room full of screens costs one read.
+      readStateCached(base44),
       readPeopleCached(base44),
       readBallotsCached(base44),
-      readAwards(base44),
-      readResults(base44),
+      readAwardsCached(base44),
+      readResultsCached(base44),
       readSettingsCached(base44),
     ]);
     const pub = effectiveState(toPublicState(record), settings);
@@ -618,7 +663,7 @@ export const getHostSummary = createServerFn({ method: "GET" })
           (ballot.picks || []).some((pick) => pick.award_id === currentUid),
         ).length,
       },
-      participants: participants
+      participants: presence.devices
         .slice()
         .sort((a, b) => seenMs(b) - seenMs(a))
         .map((person) => ({
@@ -664,7 +709,14 @@ export const hostAction = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     assertAdmin(context);
-    const base44 = context.getBase44().asServiceRole;
+    return applyHostAction(context.getBase44().asServiceRole, data.action, data.value);
+  });
+
+/**
+ * The host's actions themselves, free of any auth so the exact same code can be
+ * rehearsed and tested: the handler above only decides who may press the button.
+ */
+export const applyHostAction = (async (base44, action, value) => {
     const state = await ensureState(base44);
     const current = toPublicState(state);
     const now = Date.now();
@@ -674,7 +726,7 @@ export const hostAction = createServerFn({ method: "POST" })
     const patch = {};
     let message = "";
 
-    switch (data.action) {
+    switch (action) {
       case "start_live": {
         if (!lineup.length) return { ok: false, reason: "no_awards" };
         Object.assign(patch, {
@@ -764,7 +816,7 @@ export const hostAction = createServerFn({ method: "POST" })
       case "next":
       case "back": {
         if (!lineup.length) return { ok: false, reason: "no_awards" };
-        const step = data.action === "next" ? 1 : -1;
+        const step = action === "next" ? 1 : -1;
         const index = Math.max(0, Math.min(lineup.length - 1, current.index + step));
         const award = lineup[index];
         Object.assign(patch, {
@@ -830,30 +882,30 @@ export const hostAction = createServerFn({ method: "POST" })
         break;
       }
       case "set_joining": {
-        patch.joining_open = data.value === true;
+        patch.joining_open = value === true;
         message = patch.joining_open ? "New guests can join." : "New joining is closed.";
         break;
       }
       case "set_voting_mode": {
-        patch.voting_mode = data.value === "pre" ? "pre" : "live";
+        patch.voting_mode = value === "pre" ? "pre" : "live";
         patch.voting_status = "waiting";
         message = patch.voting_mode === "pre" ? "Pre-voting selected." : "Live voting selected.";
         break;
       }
       case "set_welcome_messages": {
-        patch.welcome_messages = data.value === true;
+        patch.welcome_messages = value === true;
         message = patch.welcome_messages ? "Welcome messages on." : "Welcome messages off.";
         break;
       }
       case "set_music_muted": {
-        patch.music_muted = data.value === true;
+        patch.music_muted = value === true;
         message = patch.music_muted ? "Music muted." : "Music unmuted.";
         break;
       }
       case "set_music_paused": {
         // Pause freezes the shared music clock, so every screen stops on the
         // same second and resumes from it, however long the pause lasts.
-        if (data.value === true) {
+        if (value === true) {
           if (!state.music_paused) {
             patch.music_paused = true;
             patch.music_paused_at = now;

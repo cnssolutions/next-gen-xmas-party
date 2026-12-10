@@ -6,6 +6,7 @@ import JoinForm from "@/components/guest/JoinForm";
 import LiveVote from "@/components/guest/LiveVote";
 import WaitingActions from "@/components/guest/WaitingActions";
 import useGuestSession from "@/hooks/useGuestSession";
+import { withRetry } from "@/lib/retry";
 import { fontStack } from "@/lib/eventSettings";
 import { renameGuest, submitBallot } from "@/lib/show-fns";
 
@@ -30,18 +31,23 @@ export default function GuestApp({ settings }) {
     setBusy(true);
     setNotice("");
     try {
-      const result = await submitFn({
-        data: {
-          browser_key: key,
-          picks: [{ award_id: award.uid, nominee_id: nomineeId }],
-        },
-      });
+      const result = await withRetry(() =>
+        submitFn({
+          data: {
+            browser_key: key,
+            picks: [{ award_id: award.uid, nominee_id: nomineeId }],
+          },
+        }),
+      );
       if (!result.ok) {
         setNotice(
           result.reason === "closed" ? "Voting just closed." : "That vote did not save. Tap again.",
         );
+      } else {
+        // The answer is in: show it at once instead of waiting for the next poll.
+        updateContext((current) => (current ? { ...current, myPick: nomineeId } : current));
       }
-      await refresh();
+      refresh();
     } catch {
       setNotice("That vote did not save. Tap again.");
     } finally {
@@ -56,13 +62,15 @@ export default function GuestApp({ settings }) {
     setNotice("");
     setBusy(true);
     try {
-      await submitFn({
-        data: {
-          browser_key: key,
-          picks: [{ award_id: awardId, nominee_id: nomineeId }],
-          final: false,
-        },
-      });
+      await withRetry(() =>
+        submitFn({
+          data: {
+            browser_key: key,
+            picks: [{ award_id: awardId, nominee_id: nomineeId }],
+            final: false,
+          },
+        }),
+      );
     } catch {
       setNotice("That answer did not save. Tap it again.");
     } finally {
@@ -78,7 +86,9 @@ export default function GuestApp({ settings }) {
         award_id,
         nominee_id,
       }));
-      const result = await submitFn({ data: { browser_key: key, picks, final: true } });
+      const result = await withRetry(() =>
+        submitFn({ data: { browser_key: key, picks, final: true } }),
+      );
       if (!result.ok) {
         setNotice(result.reason === "closed" ? "Pre-voting has closed." : "Nothing picked yet.");
       }

@@ -2,12 +2,17 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { base44 } from "@/api/base44Client";
 import { closeTab, deviceKey, leaveNow, openTab, sendLeave } from "@/lib/presence";
+import { withRetry } from "@/lib/retry";
 import { getGuestContext, joinEvent, presenceBeat } from "@/lib/show-fns";
 
 /** How often a device says "still here". Jittered per device, so no bursts. */
 const BEAT_MS = 18000;
-/** How often the screen asks what the show is doing. A host tap lands here. */
-const POLL_MS = 2500;
+/**
+ * How often the screen asks what the show is doing. A host tap already lands
+ * through the live subscription, so this is only the safety net and can be
+ * slow enough that a full room never throttles the server.
+ */
+const POLL_MS = 4000;
 
 /**
  * The guest connection. One live subscription carries show changes, a cheap
@@ -31,13 +36,15 @@ export default function useGuestSession() {
   const lastSyncRef = useRef(0);
   const aliveRef = useRef(true);
   const syncTimer = useRef(null);
+  const inFlight = useRef(false);
   const syncRef = useRef(() => Promise.resolve());
 
   const sync = useCallback(async () => {
     const key = keyRef.current;
-    if (!key) return;
+    if (!key || inFlight.current) return;
+    inFlight.current = true;
     try {
-      const result = await syncFn({ data: { browser_key: key } });
+      const result = await withRetry(() => syncFn({ data: { browser_key: key } }));
       if (!aliveRef.current) return;
       failsRef.current = 0;
       lastSyncRef.current = Date.now();
@@ -50,7 +57,10 @@ export default function useGuestSession() {
     } catch {
       if (!aliveRef.current) return;
       failsRef.current += 1;
-      setStatus(failsRef.current > 2 ? "offline" : "reconnecting");
+      // One missed poll keeps the last good screen and still reads as connected;
+      // only a run of failures is worth telling the guest about.
+      if (failsRef.current > 3) setStatus("offline");
+      else if (failsRef.current > 1) setStatus("reconnecting");
     }
   }, [syncFn]);
 

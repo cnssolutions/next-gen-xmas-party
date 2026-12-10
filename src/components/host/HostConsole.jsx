@@ -6,8 +6,12 @@ import { getHostSummary, hostAction } from "@/lib/show-fns";
 import HostPreview from "@/components/host/HostPreview";
 import HostRemote from "@/components/host/HostRemote";
 import { getEventSettings } from "@/lib/server-fns";
+import { withRetry } from "@/lib/retry";
 import { phaseElapsedMs } from "@/lib/showState";
 import { phaseSeconds } from "@/lib/eventSettings";
+
+/** The host screen refreshes this often; a missed poll is not a lost connection. */
+const POLL_MS = 2500;
 
 const BTN =
   "rounded-xl px-4 py-3 text-xs font-semibold uppercase tracking-[0.14em] transition disabled:opacity-40";
@@ -27,22 +31,28 @@ export default function HostConsole() {
   const [now, setNow] = useState(() => Date.now());
   const offset = useRef(0);
   const firing = useRef(0);
+  const inFlight = useRef(false);
 
   const refresh = useCallback(async () => {
+    // One request at a time: a slow answer must never stack up behind itself.
+    if (inFlight.current) return;
+    inFlight.current = true;
     try {
-      const result = await summaryFn();
+      const result = await withRetry(() => summaryFn());
       offset.current = (result.serverNow || Date.now()) - Date.now();
       setSummary(result);
       setLastOk(Date.now());
     } catch {
-      // the header shows the stale connection
+      // the header keeps showing the last good state and tries again shortly
+    } finally {
+      inFlight.current = false;
     }
   }, [summaryFn]);
 
   useEffect(() => {
     refresh();
     settingsFn().then((result) => setSettings(result.settings)).catch(() => {});
-    const poll = window.setInterval(refresh, 1500);
+    const poll = window.setInterval(refresh, POLL_MS);
     const tick = window.setInterval(() => setNow(Date.now()), 500);
     return () => {
       window.clearInterval(poll);
@@ -67,16 +77,9 @@ export default function HostConsole() {
         return;
       setBusy(action);
       try {
-        let result;
-        try {
-          result = await act({ data: { action, value } });
-        } catch (error) {
-          // A dropped request must never end the run: restarting is safe to
-          // repeat, so one silent retry covers a lost connection or a cold start.
-          if (action !== "restart") throw error;
-          await new Promise((resolve) => window.setTimeout(resolve, 600));
-          result = await act({ data: { action, value } });
-        }
+        // A dropped tap must never stop the show: one silent retry, but a
+        // refusal from the server is respected instead of hammered.
+        const result = await withRetry(() => act({ data: { action, value } }));
         if (result?.ok === false) {
           toast.error(
             result.reason === "no_awards" ? "Add questions in Admin first." : "That did not work.",
@@ -124,7 +127,8 @@ export default function HostConsole() {
     }
   }, [state, settings, auto, busy, now, run]);
 
-  const connected = Date.now() - lastOk < 8000;
+  // Two missed polls still counts as live: a slow answer is not a lost connection.
+  const connected = Date.now() - lastOk < 12000;
   const counts = summary?.counts || { joined: 0, complete: 0, current: 0 };
   const lineup = summary?.lineup || [];
   const index = state?.index || 0;

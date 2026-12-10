@@ -57,7 +57,8 @@ function pickEditable(settings) {
 }
 
 async function findRecord(base44) {
-  if (settingsCache.value && Date.now() - settingsCache.at < 10000) return settingsCache.value;
+  // Every phone loads this as it opens, so one read serves the whole room.
+  if (settingsCache.value && Date.now() - settingsCache.at < 60000) return settingsCache.value;
   const rows = await base44.entities.EventSettings.filter({ config_key: CONFIG_KEY });
   const list = Array.isArray(rows) ? rows : rows?.items || [];
   const record = list[0] || null;
