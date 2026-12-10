@@ -1,9 +1,19 @@
 import { createFileRoute } from "@tanstack/react-router";
 import GuestApp from "@/components/guest/GuestApp";
+import { DEFAULT_SETTINGS } from "@/lib/eventSettings";
 import { getEventSettings } from "@/lib/server-fns";
 
 export const Route = createFileRoute("/join")({
-  loader: () => getEventSettings(),
+  // A busy server must never leave a guest on an error page that needs a manual
+  // reload: the party still opens with the default look and re-reads the real
+  // settings as soon as its own live connection comes up.
+  loader: async () => {
+    try {
+      return await getEventSettings();
+    } catch {
+      return { settings: DEFAULT_SETTINGS, hasSaved: false };
+    }
+  },
   head: () => ({
     meta: [
       { title: "Vote now | Next Gen Xmas Party" },

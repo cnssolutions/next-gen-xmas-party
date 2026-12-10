@@ -35,9 +35,9 @@ function ProjectorPage() {
         if (event.data.config_key !== "main") return;
         setSettings(normalizeSettings(event.data));
       });
-      unsubState = base44.entities.ShowState.subscribe(() => {
-        router.invalidate();
-      });
+      // The show itself is polled by ShowEngine, which reloads this bundle only
+      // when the ceremony really moves on. Re-reading it on every state write
+      // (music, joining, welcome messages) was flooding the query budget.
       unsubTemplates = base44.entities.StageTemplate.subscribe(() => {
         router.invalidate();
       });

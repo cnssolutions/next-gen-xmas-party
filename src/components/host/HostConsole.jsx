@@ -6,12 +6,12 @@ import { getHostSummary, hostAction } from "@/lib/show-fns";
 import HostPreview from "@/components/host/HostPreview";
 import HostRemote from "@/components/host/HostRemote";
 import { getEventSettings } from "@/lib/server-fns";
-import { withRetry } from "@/lib/retry";
+import { failureText, withRetry } from "@/lib/retry";
 import { phaseElapsedMs } from "@/lib/showState";
 import { phaseSeconds } from "@/lib/eventSettings";
 
 /** The host screen refreshes this often; a missed poll is not a lost connection. */
-const POLL_MS = 2500;
+const POLL_MS = 3000;
 
 const BTN =
   "rounded-xl px-4 py-3 text-xs font-semibold uppercase tracking-[0.14em] transition disabled:opacity-40";
@@ -88,12 +88,10 @@ export default function HostConsole() {
           toast.success(result.message);
         }
         await refresh();
-      } catch {
-        toast.error(
-          action === "restart"
-            ? "Restart did not reach the server. Tap Restart game again."
-            : "No answer from the server. Check the connection and tap again.",
-        );
+      } catch (error) {
+        // Say what actually happened instead of a blanket "no answer", so a busy
+        // server and a signed-out browser are told apart.
+        toast.error(failureText(error, action === "restart" ? "Restart" : "That tap"));
       } finally {
         setBusy("");
       }

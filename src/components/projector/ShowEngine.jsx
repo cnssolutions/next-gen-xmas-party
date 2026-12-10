@@ -83,7 +83,9 @@ export default function ShowEngine({ bundle, settings, start }) {
       }
     };
     poll();
-    const id = window.setInterval(poll, 2000);
+    // The live subscription delivers a host tap instantly; this poll is the
+    // safety net that also carries the vote count.
+    const id = window.setInterval(poll, 3000);
 
     // A host tap lands on the screen at once instead of on the next poll.
     let unsubscribe = () => {};

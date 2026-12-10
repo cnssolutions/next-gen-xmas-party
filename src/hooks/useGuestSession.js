@@ -12,7 +12,7 @@ const BEAT_MS = 18000;
  * through the live subscription, so this is only the safety net and can be
  * slow enough that a full room never throttles the server.
  */
-const POLL_MS = 4000;
+const POLL_MS = 7000;
 
 /**
  * The guest connection. One live subscription carries show changes, a cheap
@@ -92,7 +92,8 @@ export default function useGuestSession() {
       unsubscribe = base44.entities.ShowState.subscribe((event) => {
         if (!event?.data || event.type === "delete") return;
         if (event.data.key !== "live") return;
-        syncSoon(1200 + Math.random() * 1400);
+        // A restart or a new question lands on the phone in well under a second.
+        syncSoon(350 + Math.random() * 450);
       });
     } catch {
       // the heartbeat's safety refresh still covers it
@@ -114,7 +115,9 @@ export default function useGuestSession() {
 
     const onVisible = () => {
       if (document.visibilityState !== "visible") return;
-      if (Date.now() - lastSyncRef.current > 15000) syncSoon(300);
+      // Coming back to the page always re-reads, so a phone never shows a stale
+      // screen until someone tells the guest to reload.
+      if (Date.now() - lastSyncRef.current > 4000) syncSoon(250);
     };
     document.addEventListener("visibilitychange", onVisible);
 

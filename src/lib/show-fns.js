@@ -28,9 +28,24 @@ async function readSettings(base44) {
 }
 
 async function readState(base44) {
+  // The row's id never changes, so it is worth remembering: every poll after the
+  // first is then a point read instead of a query, which keeps the room inside
+  // its query allowance and lets the show state stay fresh.
+  if (stateIdCache) {
+    try {
+      const record = await base44.entities.ShowState.get(stateIdCache);
+      if (record) return record;
+    } catch (error) {
+      if (error?.status !== 404) throw error;
+      stateIdCache = "";
+    }
+  }
   const list = await listAll(base44, "ShowState", { key: STATE_KEY }, 5);
+  stateIdCache = list[0]?.id || "";
   return list[0] || null;
 }
+
+let stateIdCache = "";
 
 const STATE_DEFAULTS = {
   key: STATE_KEY,
@@ -53,7 +68,7 @@ const STATE_DEFAULTS = {
 };
 
 async function ensureState(base44) {
-  const found = await readState(base44);
+  const found = await readStateCached(base44);
   if (found) return found;
   return base44.entities.ShowState.create(STATE_DEFAULTS);
 }
@@ -103,12 +118,15 @@ const RECENT_MS = 90000;
  * calls per minute for the whole app, so these windows are deliberately generous:
  * a host tap still lands instantly, because it clears the caches itself.
  */
-const PUBLIC_TTL = 1000;
-const STATE_TTL = 3000;
-const PEOPLE_TTL = 6000;
-const BALLOTS_TTL = 5000;
+const PUBLIC_TTL = 1200;
+const STATE_TTL = 800;
+const PEOPLE_TTL = 8000;
+const BALLOTS_TTL = 3500;
 const AWARDS_TTL = 120000;
-const RESULTS_TTL = 20000;
+const BUNDLE_TTL = 2000;
+const TEMPLATE_TTL = 120000;
+const ASSET_TTL = 120000;
+const RESULTS_TTL = 4000;
 const LINEUP_TTL = 60000;
 const SETTINGS_TTL = 60000;
 let publicCache = { at: 0, value: null };
@@ -119,6 +137,9 @@ let ballotsCache = { at: 0, value: null };
 let peopleCache = { at: 0, value: null };
 let awardsCache = { at: 0, value: null };
 let resultsCache = { at: 0, value: null };
+let templateCache = { at: 0, value: null };
+let assetCache = { at: 0, value: null };
+let bundleCache = { at: 0, value: null };
 
 function forgetCaches() {
   publicCache = { at: 0, value: null };
@@ -128,6 +149,7 @@ function forgetCaches() {
   peopleCache = { at: 0, value: null };
   awardsCache = { at: 0, value: null };
   resultsCache = { at: 0, value: null };
+  bundleCache = { at: 0, value: null };
 }
 
 /** The questions and the saved reveals barely ever change while the show runs. */
@@ -179,6 +201,21 @@ async function readPeopleCached(base44) {
   if (peopleCache.value && Date.now() - peopleCache.at < PEOPLE_TTL) return peopleCache.value;
   const list = await listAll(base44, "Participant", LIVE_QUERY, 500);
   peopleCache = { at: Date.now(), value: list };
+  return list;
+}
+
+/** Stage artwork and templates are edited in Admin, never during a show. */
+async function readTemplatesCached(base44) {
+  if (templateCache.value && Date.now() - templateCache.at < TEMPLATE_TTL) return templateCache.value;
+  const list = await listAll(base44, "StageTemplate", {}, 20);
+  templateCache = { at: Date.now(), value: list };
+  return list;
+}
+
+async function readAssetsCached(base44) {
+  if (assetCache.value && Date.now() - assetCache.at < ASSET_TTL) return assetCache.value;
+  const list = await listAll(base44, "Asset", {}, 200);
+  assetCache = { at: Date.now(), value: list };
   return list;
 }
 
@@ -290,16 +327,21 @@ const publicAward = (award) => ({
 
 /** Everything the projector and the guest page need, in one round trip. */
 export const getCeremonyBundle = createServerFn({ method: "GET" }).handler(async ({ context }) => {
+  // The projector re-reads this every time the show moves on, and each read used
+  // to be six database queries. A two-second copy costs nothing and keeps a host
+  // tapping through the ceremony well inside the room's query budget.
+  if (bundleCache.value && Date.now() - bundleCache.at < BUNDLE_TTL) return bundleCache.value;
+
   const base44 = context.getBase44().asServiceRole;
   const [settings, awards, templates, assets, results, state] = await Promise.all([
-    readSettings(base44),
-    readAwards(base44),
-    listAll(base44, "StageTemplate", {}, 20),
-    listAll(base44, "Asset", {}, 200),
-    readResults(base44),
-    readState(base44),
+    readSettingsCached(base44),
+    readAwardsCached(base44),
+    readTemplatesCached(base44),
+    readAssetsCached(base44),
+    readResultsCached(base44),
+    readStateCached(base44),
   ]);
-  return {
+  const value = {
     settings,
     awards: showLineup(awards),
     templates,
@@ -307,6 +349,8 @@ export const getCeremonyBundle = createServerFn({ method: "GET" }).handler(async
     results,
     state: toPublicState(state),
   };
+  bundleCache = { at: Date.now(), value };
+  return value;
 });
 
 /**
@@ -721,7 +765,9 @@ export const applyHostAction = (async (base44, action, value) => {
     const current = toPublicState(state);
     const now = Date.now();
     const elapsed = phaseElapsedMs(current, now);
-    const awards = await readAwards(base44);
+    // A host tap reads the questions from the shared cache: the action itself is
+    // then a single write, so it cannot lose a race against the room's polls.
+    const awards = await readAwardsCached(base44);
     const lineup = showLineup(awards);
     const patch = {};
     let message = "";
@@ -1152,6 +1198,8 @@ export const saveTemplate = createServerFn({ method: "POST" })
     const saved = existing[0]
       ? await base44.entities.StageTemplate.update(existing[0].id, data.template)
       : await base44.entities.StageTemplate.create(data.template);
+    templateCache = { at: 0, value: null };
+    bundleCache = { at: 0, value: null };
     return { template: saved };
   });
 
@@ -1168,6 +1216,8 @@ export const createAsset = createServerFn({ method: "POST" })
     assertAdmin(context);
     const base44 = context.getBase44().asServiceRole;
     const asset = await base44.entities.Asset.create(data);
+    assetCache = { at: 0, value: null };
+    bundleCache = { at: 0, value: null };
     return { asset };
   });
 
@@ -1178,5 +1228,7 @@ export const deleteAsset = createServerFn({ method: "POST" })
     assertAdmin(context);
     const base44 = context.getBase44().asServiceRole;
     await base44.entities.Asset.delete(data.id);
+    assetCache = { at: 0, value: null };
+    bundleCache = { at: 0, value: null };
     return { ok: true };
   });
