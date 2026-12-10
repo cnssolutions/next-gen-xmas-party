@@ -198,9 +198,13 @@ export default function EventSection({ draft, update, summary, onChanged }) {
           <a href="/projector?start=rehearsal" target="_blank" rel="noreferrer" className={SOFT}>
             Rehearse the show
           </a>
+          <a href="/projector?start=demo" target="_blank" rel="noreferrer" className={SOFT}>
+            Demo: 3 rounds
+          </a>
         </div>
         <p className="text-xs text-white/35">
-          Rehearsal runs the saved questions with 25 practice votes each. It never touches real
+          The demo starts on its own and plays the first 3 questions with 20 practice votes each.
+          A rehearsal runs the whole lineup with the same practice votes. Neither touches real
           ballots, results or guests.
         </p>
         <button

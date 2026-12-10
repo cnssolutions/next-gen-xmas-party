@@ -16,8 +16,9 @@ import { REVEAL_FILL_MS } from "@/lib/reveal";
  * show state, renders the current question or the animated results, and keeps
  * the fireplace playing underneath.
  *
- * Rehearsal is local to this screen: same saved questions, 25 practice votes per
- * question, nothing written to the event.
+ * Rehearsal is local to this screen: the saved questions and names, 20 practice
+ * votes per question, nothing written to the event. The demo link plays the
+ * first three questions on its own and loops.
  */
 export default function ShowEngine({ bundle, settings, start }) {
   const router = useRouter();
@@ -37,12 +38,18 @@ export default function ShowEngine({ bundle, settings, start }) {
 
   const lineup = useMemo(() => showLineup(bundle.awards), [bundle.awards]);
   const templates = useMemo(() => templateMap(bundle.templates), [bundle.templates]);
-  const practice = useMemo(() => buildRehearsal(bundle.awards), [bundle.awards]);
+  // The demo link plays the first three questions on its own; a plain rehearsal
+  // link runs the whole saved lineup.
+  const demo = start === "demo";
+  const practice = useMemo(
+    () => buildRehearsal(bundle.awards, "rehearsal", demo ? 3 : 0),
+    [bundle.awards, demo],
+  );
 
-  // A rehearsal link opens straight into the practice run, from the first paint,
-  // so it never depends on an effect firing after the page loads.
+  // A rehearsal or demo link opens straight into the practice run, from the first
+  // paint, so it never depends on an effect firing after the page loads.
   const [rehearsal, setRehearsal] = useState(() =>
-    start === "rehearsal" && practice.awards.length
+    start && practice.awards.length
       ? { index: 0, phase: "question", paused: false, revealMs: 0, startedAt: Date.now() }
       : null,
   );
@@ -124,7 +131,7 @@ export default function ShowEngine({ bundle, settings, start }) {
   }, [practice.awards.length]);
 
   useEffect(() => {
-    if (start === "rehearsal") startRehearsal();
+    if (start) startRehearsal();
   }, [start, startRehearsal]);
 
   const advance = useCallback(() => {
@@ -142,9 +149,13 @@ export default function ShowEngine({ bundle, settings, start }) {
           startedAt: Date.now(),
         };
       }
+      // A demo keeps cycling, so a screen left running never sits on a blank end.
+      if (demo) {
+        return { index: 0, phase: "question", paused: false, revealMs: 0, startedAt: Date.now() };
+      }
       return null;
     });
-  }, [practice.awards.length]);
+  }, [practice.awards.length, demo]);
 
   const step = useCallback(
     (delta) => {
@@ -172,7 +183,8 @@ export default function ShowEngine({ bundle, settings, start }) {
   }, []);
 
   useTimeline(
-    !!rehearsal && settings.mode === "timer" && !rehearsal.paused,
+    // A demo always runs on its own clock; a rehearsal follows the saved mode.
+    !!rehearsal && (demo || settings.mode === "timer") && !rehearsal.paused,
     `${rehearsal?.index}-${rehearsal?.phase}`,
     phaseSeconds(settings, rehearsal?.phase || "question") * 1000,
     advance,
@@ -263,6 +275,7 @@ export default function ShowEngine({ bundle, settings, start }) {
           phase={rehearsal.phase}
           paused={rehearsal.paused}
           mode={settings.mode}
+          demo={demo}
           accent={accent}
           onPrev={() => step(-1)}
           onNext={advance}
@@ -289,7 +302,19 @@ export default function ShowEngine({ bundle, settings, start }) {
   );
 }
 
-function RehearsalBar({ index, total, phase, paused, mode, accent, onPrev, onNext, onPause, onStop }) {
+function RehearsalBar({
+  index,
+  total,
+  phase,
+  paused,
+  mode,
+  demo,
+  accent,
+  onPrev,
+  onNext,
+  onPause,
+  onStop,
+}) {
   const button =
     "rounded-full border border-white/20 px-4 py-1.5 text-[10px] uppercase tracking-[0.16em] text-white/70 transition hover:text-white";
   return (
@@ -298,11 +323,11 @@ function RehearsalBar({ index, total, phase, paused, mode, accent, onPrev, onNex
         className="rounded-full px-3 py-1 text-[10px] font-semibold uppercase tracking-[0.2em]"
         style={{ background: accent, color: "#12241b" }}
       >
-        Rehearsal
+        {demo ? "Demo" : "Rehearsal"}
       </span>
       <span className="text-[11px] text-white/50">
         {index + 1} / {total} · {phase === "results" ? "results" : "question"} ·{" "}
-        {mode === "timer" ? "auto" : "manual"}
+        {demo || mode === "timer" ? "auto" : "manual"}
         {paused ? " · paused" : ""}
       </span>
       <button type="button" onClick={onPrev} className={button}>
@@ -315,7 +340,7 @@ function RehearsalBar({ index, total, phase, paused, mode, accent, onPrev, onNex
         Next
       </button>
       <button type="button" onClick={onStop} className={button}>
-        End rehearsal
+        {demo ? "End demo" : "End rehearsal"}
       </button>
     </div>
   );

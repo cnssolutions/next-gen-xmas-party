@@ -252,7 +252,7 @@ export function parseAwardList(input) {
 /* -------------------------------------------------------------- rehearsal set */
 
 /** Every rehearsal award carries exactly this many fake votes. */
-export const REHEARSAL_VOTES = 25;
+export const REHEARSAL_VOTES = 20;
 
 function hashSeed(text) {
   let hash = 2166136261;
@@ -330,10 +330,13 @@ export function voteShares(nominees) {
  * Rehearsal runs the lineup saved in Admin, in show order, with a stable set of
  * fake votes. Nothing here touches ballots, saved results or live totals.
  */
-export function buildRehearsal(awards, seed = "rehearsal") {
+export function buildRehearsal(awards, seed = "rehearsal", rounds = 0) {
   const ordered = sortAwards(rows(awards))
     .filter((award) => award.enabled !== false)
-    .sort((a, b) => (a.is_bonus ? 1 : 0) - (b.is_bonus ? 1 : 0));
+    .sort((a, b) => (a.is_bonus ? 1 : 0) - (b.is_bonus ? 1 : 0))
+    // The demo shows a short run of the first questions; a full rehearsal keeps
+    // every question saved in Admin.
+    .slice(0, rounds > 0 ? rounds : undefined);
 
   const results = ordered.map((award, index) => {
     const names = award.nominees || [];

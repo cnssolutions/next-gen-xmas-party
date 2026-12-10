@@ -760,6 +760,8 @@ export const hostAction = createServerFn({ method: "POST" })
         "set_music_paused",
         "set_music_playing",
         "set_music_stopped",
+        "remove_guest",
+        "clear_guests",
         "clear_event",
       ]),
       value: z.union([z.boolean(), z.string(), z.number()]).optional(),
@@ -1003,6 +1005,33 @@ export const applyHostAction = (async (base44, action, value) => {
           patch.music_paused_at = 0;
         }
         message = value === true ? "Music stopped for everyone." : "Music playing for everyone.";
+        break;
+      }
+      case "remove_guest": {
+        // One guest leaves: their name goes and the votes they cast in this run
+        // go with it, so the room's totals never count someone who is not here.
+        const id = typeof value === "string" ? value : "";
+        if (!id) return { ok: false, reason: "no_guest" };
+        const found = await listAll(base44, "Participant", { ...LIVE_QUERY, id }, 1);
+        const person = found[0];
+        if (!person) return { ok: false, reason: "no_guest" };
+        await base44.entities.Participant.delete(person.id);
+        if (person.browser_key) {
+          await base44.entities.Ballot.deleteMany({
+            ...LIVE_QUERY,
+            browser_key: person.browser_key,
+          });
+        }
+        message = `${person.display_name || "That guest"} was removed.`;
+        break;
+      }
+      case "clear_guests": {
+        // The whole room is emptied: names and this run's votes, nothing else.
+        await Promise.all([
+          base44.entities.Participant.deleteMany(LIVE_QUERY),
+          base44.entities.Ballot.deleteMany(LIVE_QUERY),
+        ]);
+        message = "Guest list cleared.";
         break;
       }
       case "clear_event": {

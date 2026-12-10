@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
+import { X } from "lucide-react";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import { getHostSummary, hostAction } from "@/lib/show-fns";
@@ -69,6 +70,11 @@ export default function HostConsole() {
         !window.confirm(
           "Restart the game? This clears this run's votes and results and puts the welcome screen back up. Guests stay joined.",
         )
+      )
+        return;
+      if (
+        action === "clear_guests" &&
+        !window.confirm("Remove every guest from the list? The votes they cast in this run go too.")
       )
         return;
       if (
@@ -278,13 +284,25 @@ export default function HostConsole() {
         </section>
 
         <section className="mt-4 rounded-2xl border border-white/10 bg-white/[0.03] p-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-[10px] uppercase tracking-[0.2em] text-white/40">
               Guests here now ({counts.active ?? 0}) · {counts.joined} joined
             </p>
-            <p className="text-[10px] uppercase tracking-[0.14em] text-white/30">
-              Names only, never votes
-            </p>
+            <div className="flex items-center gap-2">
+              <p className="text-[10px] uppercase tracking-[0.14em] text-white/30">
+                Names only, never votes
+              </p>
+              {counts.joined ? (
+                <button
+                  type="button"
+                  onClick={() => run("clear_guests")}
+                  disabled={!!busy}
+                  className="rounded-full border border-white/15 px-2.5 py-1 text-[9px] uppercase tracking-[0.14em] text-white/45 transition hover:border-red-400/40 hover:text-red-300 disabled:opacity-40"
+                >
+                  Clear all
+                </button>
+              ) : null}
+            </div>
           </div>
           <div className="mt-2 max-h-64 space-y-1.5 overflow-y-auto">
             {(summary?.participants || []).length ? (
@@ -300,12 +318,24 @@ export default function HostConsole() {
                     />
                     <span className="truncate">{person.name}</span>
                   </span>
-                  <span className="text-[10px] uppercase tracking-[0.14em] text-white/40">
-                    {person.status === "submitted"
-                      ? "Submitted"
-                      : person.status === "draft"
-                        ? "In progress"
-                        : "Not started"}
+                  <span className="flex items-center gap-2">
+                    <span className="text-[10px] uppercase tracking-[0.14em] text-white/40">
+                      {person.status === "submitted"
+                        ? "Submitted"
+                        : person.status === "draft"
+                          ? "In progress"
+                          : "Not started"}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => run("remove_guest", person.id)}
+                      disabled={!!busy}
+                      aria-label={`Remove ${person.name}`}
+                      title="Remove this guest"
+                      className="rounded-full p-1 text-white/25 transition hover:bg-red-400/10 hover:text-red-300 disabled:opacity-40"
+                    >
+                      <X size={13} />
+                    </button>
                   </span>
                 </div>
               ))
