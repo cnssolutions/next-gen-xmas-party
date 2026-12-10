@@ -434,7 +434,9 @@ async function flushBeats(base44, force = false) {
 const voteBuffer = new Map();
 const ballotIds = new Map();
 let voteFlushAt = 0;
-const VOTE_FLUSH_MS = 2500;
+// One bulk write per event every three seconds: 20 a minute, comfortably inside
+// the app's own write allowance even with a full room voting at once.
+const VOTE_FLUSH_MS = 3000;
 const VOTE_BATCH_MAX = 400;
 
 const voteId = (ns, key) => `${ns}:${key}`;
@@ -934,6 +936,7 @@ export const submitBallot = createServerFn({ method: "POST" })
       pub.currentAwardUid || lineup[pub.index]?.uid || "";
 
     let accepted = 0;
+    let repeats = 0;
     for (const pick of data.picks) {
       const nominees = allowed.get(pick.award_id);
       if (!nominees || !nominees.has(pick.nominee_id)) continue;
@@ -941,9 +944,13 @@ export const submitBallot = createServerFn({ method: "POST" })
         if (pub.phase !== "question") continue;
         if (pick.award_id !== liveAwardUid) continue;
       }
+      if (merged.has(pick.award_id)) repeats += 1;
       merged.set(pick.award_id, pick.nominee_id);
       accepted += 1;
     }
+    // A second tap for a question this device already answered is merged, never
+    // counted twice. The count is what duplicate detection reads.
+    if (repeats) bump(ns, "dup_attempts", repeats);
 
     if (!accepted && !ballot) {
       noteVote(ns, Date.now() - startedAt, false);
@@ -1469,6 +1476,7 @@ export {
   forgetCaches,
   listAll,
   readAwards,
+  readAwardsCached,
   readBallotsCached,
   readPeopleCached,
   readPresence,

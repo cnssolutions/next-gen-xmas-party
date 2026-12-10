@@ -4,11 +4,13 @@ import { z } from "zod";
 import { requireUser } from "@/lib/auth-middleware";
 import {
   applyHostAction,
+  readAwardsCached,
   readBallotsCached,
   readPeopleCached,
   readPresence,
   readStateCached,
 } from "@/lib/show-fns";
+import { showLineup, toPublicState } from "@/lib/showState";
 import { flushMetrics, forgetRun, peek } from "@/lib/metrics";
 
 const SIM = "sim";
@@ -217,6 +219,7 @@ export const getDiagnostics = createServerFn({ method: "GET" })
         pollFail: sum("poll_fail"),
         avgMs: votesOk ? Math.round(voteMs / votesOk) : 0,
         maxMs: Math.max(Number(row.vote_max_ms) || 0, Number(pending.vote_max_ms) || 0),
+        duplicates: sum("dup_attempts"),
       },
       // Which endpoint was refused, so a run can name the cause and not just count it.
       limits: LIMIT_LABELS.map(([key, label]) => ({ key, label, count: sum(key) })).filter(
@@ -235,4 +238,207 @@ export const getDiagnostics = createServerFn({ method: "GET" })
     };
     diagCache = { at: Date.now(), value };
     return value;
+  });
+
+/* ------------------------------------------------------- browser load test */
+
+/**
+ * The virtual-guest harness runs in a browser, never on the server: it drives
+ * the same public guest calls a phone makes, against the test namespace. These
+ * endpoints only open the door (an admin toggle and a shareable token) and hand
+ * the runner the test event's own state. No guest row is ever seeded here.
+ */
+const LOAD_ACTIONS = [
+  "start_live",
+  "open_voting",
+  "close_voting",
+  "next",
+  "end",
+  "restart",
+  "clear_event",
+  "set_joining",
+];
+
+const LOAD_ENUM = ["status", ...LOAD_ACTIONS];
+
+/** A 36-character random secret for the tester link. */
+function newToken() {
+  const bytes = new Uint8Array(18);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+let runFreshAt = 0;
+let runFreshValue = null;
+
+/** The gate has to react to a Stop quickly, so this row is not read from the memo. */
+async function readRunFresh(base44) {
+  // A switched-off row is never served from the memo: switching the simulation on
+  // has to be seen at once, and only a running test is worth caching.
+  if (runFreshValue?.sim_enabled && Date.now() - runFreshAt < 3000) return runFreshValue;
+  const result = await base44.entities.TestRun.filter({ run_key: "test" }, { limit: 5 });
+  const list = Array.isArray(result) ? result : result?.items || [];
+  runFreshValue = list[0] || null;
+  runFreshAt = Date.now();
+  return runFreshValue;
+}
+
+async function ensureRun(base44) {
+  const existing = await readRunFresh(base44);
+  if (existing) return existing;
+  const now = new Date().toISOString();
+  const created = await base44.entities.TestRun.create({
+    run_key: "test",
+    status: "idle",
+    sim_enabled: false,
+    updated_at: now,
+  });
+  runFreshValue = created;
+  runFreshAt = Date.now();
+  return created;
+}
+
+let loadStatusCache = { at: 0, value: null };
+
+/** Everything the virtual guests need: the test show, and the question on air. */
+async function loadStatus(base44) {
+  if (loadStatusCache.value && Date.now() - loadStatusCache.at < 1200) return loadStatusCache.value;
+  const run = await readRunFresh(base44);
+  const [state, awards, people] = await Promise.all([
+    readStateCached(base44, SIM),
+    readAwardsCached(base44),
+    readPeopleCached(base44, SIM),
+  ]);
+  const pub = toPublicState(state);
+  const lineup = showLineup(awards);
+  const award = lineup.find((item) => item.uid === pub.currentAwardUid) || lineup[pub.index] || null;
+
+  const value = {
+    ok: true,
+    enabled: !!run?.sim_enabled,
+    show: pub.showKind === "live",
+    phase: pub.phase,
+    index: pub.index,
+    votingStatus: pub.votingStatus,
+    total: lineup.length,
+    award: award
+      ? {
+          uid: award.uid,
+          nominees: (award.nominees || []).map((nominee) => ({
+            id: nominee.id,
+            name: nominee.name,
+          })),
+        }
+      : null,
+    active: readPresence(people).active,
+  };
+  loadStatusCache = { at: Date.now(), value };
+  return value;
+}
+
+async function runLoadAction(base44, action) {
+  if (action === "status") return loadStatus(base44);
+  if (!LOAD_ACTIONS.includes(action)) return { ok: false, reason: "bad_action" };
+  // The gate is checked on the server, so a page left open cannot keep running
+  // once the host has switched the simulation off.
+  const run = await readRunFresh(base44);
+  if (!run?.sim_enabled) return { ok: false, reason: "disabled" };
+  const result = await applyHostAction(
+    base44,
+    action,
+    action === "set_joining" ? true : undefined,
+    SIM,
+  );
+  loadStatusCache = { at: 0, value: null };
+  return result;
+}
+
+/** The admin page's own read: is the simulation allowed, and is there a link? */
+export const getTestLink = createServerFn({ method: "GET" })
+  .middleware([requireUser])
+  .handler(async ({ context }) => {
+    assertAdmin(context);
+    const run = await readRunFresh(context.getBase44().asServiceRole);
+    return {
+      enabled: !!run?.sim_enabled,
+      token: run?.link_token || "",
+      expiresAt: run?.link_expires_at || "",
+    };
+  });
+
+/** The one switch that lets any virtual guest run. Stopping also ends the test show. */
+export const setSimEnabled = createServerFn({ method: "POST" })
+  .middleware([requireUser])
+  .validator(z.object({ enabled: z.boolean() }))
+  .handler(async ({ data, context }) => {
+    assertAdmin(context);
+    const base44 = context.getBase44().asServiceRole;
+    const run = await ensureRun(base44);
+    if (!data.enabled) await applyHostAction(base44, "end", undefined, SIM);
+    const saved = await base44.entities.TestRun.update(run.id, {
+      sim_enabled: data.enabled,
+      updated_at: new Date().toISOString(),
+    });
+    runFreshAt = 0;
+    loadStatusCache = { at: 0, value: null };
+    return { ok: true, enabled: !!saved.sim_enabled };
+  });
+
+/** A fresh token, valid for twelve hours, replaced whenever one is asked for. */
+export const createTestLink = createServerFn({ method: "POST" })
+  .middleware([requireUser])
+  .handler(async ({ context }) => {
+    assertAdmin(context);
+    const base44 = context.getBase44().asServiceRole;
+    const run = await ensureRun(base44);
+    const token = newToken();
+    const expiresAt = new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString();
+    await base44.entities.TestRun.update(run.id, {
+      link_token: token,
+      link_expires_at: expiresAt,
+      updated_at: new Date().toISOString(),
+    });
+    runFreshAt = 0;
+    return { ok: true, token, expiresAt };
+  });
+
+/** The admin's own runner: drive the test show from this page. */
+export const loadTestAction = createServerFn({ method: "POST" })
+  .middleware([requireUser])
+  .validator(z.object({ action: z.enum(LOAD_ENUM) }))
+  .handler(async ({ data, context }) => {
+    assertAdmin(context);
+    return runLoadAction(context.getBase44().asServiceRole, data.action);
+  });
+
+/** The shared tester's runner: same actions, opened by the link's token only. */
+export const linkLoadTestAction = createServerFn({ method: "POST" })
+  .validator(
+    z.object({ token: z.string().min(8).max(120), action: z.enum(LOAD_ENUM) }),
+  )
+  .handler(async ({ data, context }) => {
+    const base44 = context.getBase44().asServiceRole;
+    const run = await readRunFresh(base44);
+    const valid =
+      !!run &&
+      run.link_token === data.token &&
+      Date.parse(run.link_expires_at || "") > Date.now();
+    if (!valid) return { ok: false, reason: "link" };
+    return runLoadAction(base44, data.action);
+  });
+
+/** What the tester's page asks before it draws anything. */
+export const checkTestLink = createServerFn({ method: "GET" })
+  .validator(z.object({ token: z.string().min(8).max(120) }))
+  .handler(async ({ data, context }) => {
+    const run = await readRunFresh(context.getBase44().asServiceRole);
+    const valid =
+      !!run &&
+      run.link_token === data.token &&
+      Date.parse(run.link_expires_at || "") > Date.now();
+    return {
+      valid,
+      enabled: valid && !!run?.sim_enabled,
+      expiresAt: valid ? run?.link_expires_at || "" : "",
+    };
   });

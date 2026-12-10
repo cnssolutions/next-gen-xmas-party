@@ -27,6 +27,19 @@
     "ended_at": {
       "type": "string"
     },
+    "sim_enabled": {
+      "type": "boolean",
+      "default": false,
+      "description": "Admin gate: virtual guests may only run while this is on"
+    },
+    "link_token": {
+      "type": "string",
+      "description": "Temporary token for the protected tester link"
+    },
+    "link_expires_at": {
+      "type": "string",
+      "description": "When the tester link stops working"
+    },
     "joins": {
       "type": "number",
       "default": 0,
@@ -48,6 +61,11 @@
     "votes_fail": {
       "type": "number",
       "default": 0
+    },
+    "dup_attempts": {
+      "type": "number",
+      "default": 0,
+      "description": "Votes sent again for a question the device had already voted on"
     },
     "errors": {
       "type": "number",

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { Link } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import { SectionCard } from "@/components/admin/AdminFields";
@@ -112,6 +113,12 @@ export default function DiagnosticsSection() {
           >
             Reset and empty it
           </button>
+          <Link
+            to="/load-test"
+            className="inline-flex items-center rounded-xl border border-[#c9a45f]/40 bg-[#c9a45f]/10 px-4 py-2.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#f3dfae] transition hover:bg-[#c9a45f]/20"
+          >
+            Open the load-test page
+          </Link>
         </div>
 
         <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">

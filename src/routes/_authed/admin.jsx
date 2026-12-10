@@ -40,7 +40,7 @@ const TAB_HINTS = {
   studio: "Upload your overlays and place the artwork and live text on the shared 16:9 stage.",
   show: "Run the ceremony: voting, rehearsal, live playback, timings, sound and the tree.",
   diagnostics:
-    "A real load test: 100 phones on the isolated test event, with live joins, votes, errors and response times.",
+    "The isolated test event and its live numbers. The load-test page opens up to 100 virtual guests from one tab.",
 };
 
 /** The published app's own /join address, never a preview or localhost. */

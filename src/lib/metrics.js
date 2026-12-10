@@ -35,6 +35,7 @@ const blank = () => ({
   attempts: 0,
   votes_ok: 0,
   votes_fail: 0,
+  dup_attempts: 0,
   errors: 0,
   rate_limited: 0,
   conn_fail: 0,
