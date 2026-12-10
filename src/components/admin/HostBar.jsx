@@ -1,4 +1,5 @@
 import { Link } from "@tanstack/react-router";
+import ShareDemoLinks from "@/components/admin/ShareDemoLinks";
 
 const pill =
   "rounded-full border border-white/15 px-3 py-1.5 text-[10px] uppercase tracking-[0.14em] text-white/60 transition hover:border-[#c9a45f]/60 hover:text-white";
@@ -48,6 +49,7 @@ export default function HostBar({ summary }) {
       <p className="mt-2 text-[11px] text-white/30">
         Open, close, pause, advance and mute music from the host screen on your phone.
       </p>
+      <ShareDemoLinks />
     </div>
   );
 }

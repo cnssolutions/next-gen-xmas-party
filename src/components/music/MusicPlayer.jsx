@@ -36,10 +36,12 @@ export default function MusicPlayer() {
   }, []);
 
   if (!desktop || !onStage(pathname)) return null;
-  return <MusicEngine />;
+  // The projector's rehearsal and demo bar runs along the bottom, so the sound
+  // pill sits above it instead of on top of its buttons.
+  return <MusicEngine raised={pathname === "/projector"} />;
 }
 
-function MusicEngine() {
+function MusicEngine({ raised = false }) {
   const [settings, setSettings] = useState(null);
   const [room, setRoom] = useState(null);
   const [state, setState] = useState(music.getState());
@@ -195,7 +197,9 @@ function MusicEngine() {
         }
         music.setLocalMuted(!state.localMuted);
       }}
-      className="fixed bottom-4 right-4 z-[90] flex items-center gap-2 rounded-full border border-[#c9a45f]/70 bg-black/80 px-3.5 py-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-[#f3dfae] shadow-[0_10px_40px_rgba(0,0,0,0.6)] backdrop-blur transition hover:bg-black/90"
+      className={`fixed ${
+        raised ? "bottom-16" : "bottom-4"
+      } right-4 z-[90] flex items-center gap-2 rounded-full border border-[#c9a45f]/70 bg-black/80 px-3.5 py-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-[#f3dfae] shadow-[0_10px_40px_rgba(0,0,0,0.6)] backdrop-blur transition hover:bg-black/90`}
     >
       {silent ? <VolumeX size={15} /> : <Volume2 size={15} />}
       {label}

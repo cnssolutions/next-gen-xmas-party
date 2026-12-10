@@ -182,6 +182,17 @@ export function isUsableGuestUrl(value) {
   return true;
 }
 
+/**
+ * The published app's own address, even while the editor preview is open.
+ * The preview runs on preview--<app>, so the app anyone can open is the same
+ * address without that prefix. Empty on the server, where there is no window.
+ */
+export function publicAppOrigin() {
+  if (typeof window === "undefined") return "";
+  const { protocol, host } = window.location;
+  return `${protocol}//${host.replace(/^preview--/, "")}`;
+}
+
 /** Where the QR and the "Join on this phone" button both point. */
 export function guestLink(settings) {
   const raw = (settings?.guest_url || "").trim();
