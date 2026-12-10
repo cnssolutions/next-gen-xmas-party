@@ -4,6 +4,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import { getHostSummary, hostAction } from "@/lib/show-fns";
 import HostPreview from "@/components/host/HostPreview";
+import HostRemote from "@/components/host/HostRemote";
 import { getEventSettings } from "@/lib/server-fns";
 import { phaseElapsedMs } from "@/lib/showState";
 import { phaseSeconds } from "@/lib/eventSettings";
@@ -136,6 +137,8 @@ export default function HostConsole() {
           offsetMs={offset.current}
         />
 
+        <HostRemote state={state} busy={!!busy} onAction={run} />
+
         <section className="mt-4 grid grid-cols-2 gap-2 text-xs">
           <Chip label="Joining" value={state?.joiningOpen ? "Open" : "Closed"} good={state?.joiningOpen} />
           <Chip
@@ -179,60 +182,6 @@ export default function HostConsole() {
         </section>
 
         <section className="mt-4 space-y-2">
-          <div className="grid grid-cols-2 gap-2">
-            {state?.showKind === "live" ? (
-              <button type="button" onClick={() => run("end")} disabled={!!busy} className={`${BTN} ${SOFT}`}>
-                End show
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => run("start_live")}
-                disabled={!!busy}
-                className={`${BTN} ${GOLD}`}
-              >
-                Start live show
-              </button>
-            )}
-
-            {state?.votingStatus === "open" ? (
-              <button
-                type="button"
-                onClick={() => run("close_voting")}
-                disabled={!!busy}
-                className={`${BTN} ${GOLD}`}
-              >
-                Close voting
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => run("open_voting")}
-                disabled={!!busy}
-                className={`${BTN} ${GOLD}`}
-              >
-                {state?.votingMode === "pre" ? "Open pre-voting" : "Open voting"}
-              </button>
-            )}
-          </div>
-
-          <div className="grid grid-cols-3 gap-2">
-            <button type="button" onClick={() => run("back")} disabled={!!busy} className={`${BTN} ${SOFT}`}>
-              Back
-            </button>
-            <button
-              type="button"
-              onClick={() => run(state?.paused ? "resume" : "pause")}
-              disabled={!!busy}
-              className={`${BTN} ${SOFT}`}
-            >
-              {state?.paused ? "Resume" : "Pause"}
-            </button>
-            <button type="button" onClick={() => run("next")} disabled={!!busy} className={`${BTN} ${SOFT}`}>
-              Next
-            </button>
-          </div>
-
           {state?.votingMode === "pre" && state?.votingStatus === "closed" ? (
             <button
               type="button"

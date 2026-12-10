@@ -228,21 +228,25 @@ export default function GuestApp({ settings }) {
   };
 
   return (
-    <main className="relative min-h-screen w-full overflow-hidden bg-[#07120e]">
-      <HeroMedia
-        videoUrl={settings?.video_url}
-        posterUrl={settings?.poster_url}
-        className="absolute inset-0 h-full w-full"
-      />
-      <div
-        className="absolute inset-0"
-        style={{
-          background:
-            "linear-gradient(180deg, rgba(5,14,10,0.8) 0%, rgba(5,14,10,0.6) 42%, rgba(5,14,10,0.94) 100%)",
-        }}
-      />
+    <main className="relative flex min-h-screen w-full flex-col overflow-hidden bg-[#07120e]">
+      {/* Phones keep the whole scene, sign included, at the top and centre the
+          card on the fireplace below it. Wider screens fill the page with it. */}
+      <div className="relative aspect-video w-full shrink-0 md:absolute md:inset-0 md:aspect-auto md:h-full">
+        <HeroMedia
+          videoUrl={settings?.video_url}
+          posterUrl={settings?.poster_url}
+          className="absolute inset-0 h-full w-full"
+        />
+        <div
+          className="absolute inset-0"
+          style={{
+            background:
+              "linear-gradient(180deg, rgba(5,14,10,0.45) 0%, rgba(5,14,10,0.3) 46%, rgba(7,18,14,0.98) 100%)",
+          }}
+        />
+      </div>
 
-      <div className="relative z-10 flex min-h-screen items-center justify-center px-5 py-12">
+      <div className="relative z-10 flex flex-1 items-center justify-center px-5 py-8">
         <div className="w-full max-w-md rounded-3xl border border-white/10 bg-[#0a1a13]/85 px-6 py-9 text-center backdrop-blur-sm">
           <Eyebrow accent={accent} />
           {body()}
