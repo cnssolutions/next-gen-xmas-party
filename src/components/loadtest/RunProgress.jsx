@@ -29,6 +29,11 @@ export default function RunProgress({ snap, server }) {
           >
             {snap?.running ? "Running" : snap?.finished ? "Finished" : "Idle"}
           </span>
+          {snap?.mode ? (
+            <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] uppercase tracking-[0.14em] text-white/50">
+              {snap.mode}
+            </span>
+          ) : null}
           <span className="text-[11px] text-white/45">{snap?.stage || "Not started."}</span>
         </div>
         {snap?.total ? (
@@ -80,6 +85,22 @@ export default function RunProgress({ snap, server }) {
           label="Screen syncs"
           value={snap?.polls ?? 0}
           hint={snap?.pollFail ? `${snap.pollFail} failed` : ""}
+        />
+        <Stat
+          label="Sync failures"
+          value={snap?.pollFail ?? 0}
+          tone={snap?.pollFail ? "warn" : ""}
+        />
+        <Stat
+          label="Missing votes"
+          value={snap?.missingVotes ?? 0}
+          tone={snap?.missingVotes ? "bad" : ""}
+        />
+        <Stat
+          label="Rate-limited"
+          value={snap?.rateLimited ?? 0}
+          tone={snap?.rateLimited ? "bad" : ""}
+          hint={snap?.errors ? `${snap.errors} other errors` : ""}
         />
       </div>
 

@@ -4,6 +4,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import { SectionCard } from "@/components/admin/AdminFields";
 import GuestPicker from "@/components/loadtest/GuestPicker";
+import ModePicker from "@/components/loadtest/ModePicker";
 import RunProgress from "@/components/loadtest/RunProgress";
 import useLoadTest from "@/hooks/useLoadTest";
 import {
@@ -57,7 +58,7 @@ function LoadTestWorkspace() {
   const diag = useServerFn(getDiagnostics);
 
   const call = useCallback((payload) => act({ data: payload.data }), [act]);
-  const { count, setCount, snap, running, start, stop } = useLoadTest(call);
+  const { count, setCount, mode, setMode, snap, running, start, stop } = useLoadTest(call);
 
   const [gate, setGate] = useState(null);
   const [server, setServer] = useState(null);
@@ -206,6 +207,7 @@ function LoadTestWorkspace() {
           title="Run the simulation"
           description="One browser tab opens every virtual guest. Each one joins, beats, syncs and votes through the same public calls a phone uses."
         >
+          <ModePicker value={mode} onChange={setMode} disabled={running} />
           <GuestPicker value={count} onChange={setCount} disabled={running} />
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -215,7 +217,7 @@ function LoadTestWorkspace() {
               className={`${BTN} bg-[#c9a45f] text-[#12241b]`}
               data-testid="loadtest-start"
             >
-              {running ? "Running…" : `Start ${count} guests`}
+              {running ? "Running…" : `Start ${count} guests · ${mode === "realistic" ? "realistic" : "accelerated"}`}
             </button>
             <button
               type="button"

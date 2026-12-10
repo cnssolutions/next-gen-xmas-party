@@ -22,6 +22,44 @@ const VOTE_WAIT_MS = 20000;
 /** How many times a guest is asked to join before it is reported as missing. */
 const JOIN_TRIES = 3;
 
+/**
+ * Two ways to run the same room.
+ *
+ * "realistic" copies the pace of the actual ceremony: a minute of arrivals, a
+ * twenty-second vote on each question, guests tapping when they get to it, and
+ * the results left on screen long enough to read. "accelerated" keeps the
+ * original stress pace — everyone at once, as fast as the app allows — so the
+ * two runs answer different questions and both stay available.
+ */
+const MODES = {
+  realistic: {
+    label: "Realistic",
+    joinWindowMs: 60000,
+    voteWindowMs: 20000,
+    resultsPauseMs: 18000, // 5 s animation + 10 s on screen + 3 s before the next
+    duplicateChance: 0.06,
+    jitter: true,
+    joinFirst: true,
+  },
+  accelerated: {
+    label: "Accelerated",
+    joinWindowMs: 0,
+    voteWindowMs: 0,
+    resultsPauseMs: 0,
+    duplicateChance: undefined, // the original one-in-five double tap
+    jitter: false,
+    joinFirst: false,
+  },
+};
+
+/** When inside the twenty seconds a real guest gets round to tapping. */
+function realisticDelay(windowMs) {
+  const roll = Math.random();
+  if (roll < 0.7) return Math.min(windowMs - 1500, 3000 + Math.random() * 12000); // most: 3–15 s
+  if (roll < 0.85) return Math.min(windowMs - 1500, 1000 + Math.random() * 2000); // early taps
+  return Math.min(windowMs - 1000, 15000 + Math.random() * 3500); // a few stragglers
+}
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const average = (list) =>
@@ -33,7 +71,8 @@ const p95 = (list) => {
   return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))];
 };
 
-export function createLoadTest({ count, call, guests: api, onUpdate }) {
+export function createLoadTest({ count, mode = "accelerated", call, guests: api, onUpdate }) {
+  const cfg = MODES[mode] || MODES.accelerated;
   const tag = Math.random().toString(36).slice(2, 8);
   const stats = {
     joinOk: 0,
@@ -67,6 +106,7 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
   const guests = Array.from({ length: count }, (_, index) => ({
     key: `sim-${tag}-${index + 1}`,
     name: `Bot ${String(index + 1).padStart(3, "0")}`,
+    idx: index,
     joined: false,
     settled: false,
     voted: new Set(),
@@ -97,6 +137,8 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
       running: !stopped,
       finished,
       stage,
+      mode: cfg.label,
+      voteWindowMs: cfg.voteWindowMs || 0,
       count,
       joined: guests.filter((guest) => guest.joined).length,
       sent: guests.reduce((sum, guest) => sum + guest.voted.size, 0),
@@ -194,7 +236,10 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
 
   /** One guest, for the whole run: join once, then beat and sync like a phone. */
   async function runGuest(guest, index) {
-    await sleep(index * JOIN_GAP_MS);
+    // Realistic runs spread arrivals across the join window; the stress run
+    // keeps its fixed gap.
+    const gap = cfg.joinWindowMs ? cfg.joinWindowMs / count : JOIN_GAP_MS;
+    await sleep(index * gap);
     if (stopped) {
       guest.settled = true;
       return;
@@ -227,21 +272,23 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
     mark();
     if (!guest.joined) return;
 
-    let beatAt = Date.now();
-    let pollAt = Date.now();
+    // A realistic room never beats in step: each phone starts on its own offset
+    // and drifts, so heartbeats and reconnects stay spread out.
+    let beatAt = Date.now() + (cfg.jitter ? Math.random() * BEAT_MS : 0);
+    let pollAt = Date.now() + (cfg.jitter ? Math.random() * POLL_MS : 0);
     while (!stopped) {
       await sleep(2000);
       if (stopped) break;
       const now = Date.now();
       if (now - beatAt >= BEAT_MS) {
-        beatAt = now;
+        beatAt = now + (cfg.jitter ? Math.random() * 9000 : 0);
         const beat = await timed(() =>
           api.beat({ data: { browser_key: guest.key, event: "test" } }),
         );
         if (!beat.ok) note(beat.error);
       }
       if (now - pollAt >= POLL_MS) {
-        pollAt = now;
+        pollAt = now + (cfg.jitter ? Math.random() * 20000 : 0);
         const poll = await timed(() =>
           api.poll({ data: { browser_key: guest.key, hint: true, event: "test" } }),
         );
@@ -293,9 +340,12 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
     stats.votesOk += 1;
     stats.voteMs.push(result.ms);
 
-    // One guest in five taps a second time, the way a guest does when the first
-    // tap looks slow. The server must merge it and count the vote once.
-    if (index % 5 === 0) {
+    // A second tap, the way a guest does when the first looks slow. The server
+    // must merge it and count the vote once. The stress run taps one in five; a
+    // realistic room only sees a small percentage do it.
+    const doubleTap =
+      cfg.duplicateChance !== undefined ? Math.random() < cfg.duplicateChance : index % 5 === 0;
+    if (doubleTap) {
       stats.dupSent += 1;
       stats.voteAttempts += 1;
       const again = await timed(() =>
@@ -357,6 +407,51 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
     return { ok: false, missing: missing.length, reason };
   }
 
+  /** Sleeps in short steps so a stop is noticed straight away. */
+  async function sleepWithStop(ms) {
+    const until = Date.now() + ms;
+    while (!stopped && Date.now() < until) await sleep(Math.min(1000, until - Date.now()));
+  }
+
+  /** One guest taps at its own moment inside the window, then reports in. */
+  async function voteAt(guest, award, openedAt) {
+    const wait = openedAt + realisticDelay(cfg.voteWindowMs) - Date.now();
+    if (wait > 0) await sleepWithStop(wait);
+    if (stopped || guest.voted.has(award.uid)) return;
+    await castVote(guest, award, guest.idx);
+  }
+
+  /**
+   * The realistic vote: every guest gets its own time in the window instead of
+   * everyone firing at once. Anyone whose tap dropped gets one more go while the
+   * question is still open, and anything still missing is reported, not hidden.
+   */
+  async function realisticRound(award, openedAt) {
+    const voters = guests.filter((guest) => guest.joined && !guest.voted.has(award.uid));
+    if (!voters.length) return { ok: true };
+    await Promise.all(voters.map((guest) => voteAt(guest, award, openedAt)));
+    if (stopped) return { ok: false };
+
+    const dropped = guests.filter((guest) => guest.joined && !guest.voted.has(award.uid));
+    if (dropped.length && Date.now() < openedAt + cfg.voteWindowMs - 2000) {
+      await Promise.all(dropped.map((guest) => castVote(guest, award, guest.idx)));
+    }
+    if (stopped) return { ok: false };
+
+    const missing = guests.filter((guest) => guest.joined && !guest.voted.has(award.uid));
+    if (!missing.length) return { ok: true };
+    const reason =
+      Object.entries(stats.reasons).sort((a, b) => b[1] - a[1])[0]?.[0] || "no answer";
+    stats.missingVotes += missing.length;
+    recordFailure(
+      "vote",
+      0,
+      `${missing.length} of ${eligible()} guests did not vote on question ${round} (${reason})`,
+      0,
+    );
+    return { ok: false, missing: missing.length, reason };
+  }
+
   async function orchestrate() {
     stage = "Checking the test event…";
     mark();
@@ -376,25 +471,42 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
     const prepared = await command({ action: "clear_event", expected: count });
     if (prepared?.ok === false) throw new Error(`Preparing the run was refused: ${prepared.reason}`);
     await command({ action: "set_joining" });
-    const started = await command({ action: "start_live" });
-    if (started?.ok === false) {
-      finish(
-        started.reason === "no_awards"
-          ? "No questions yet — add them in the Awards tab."
-          : "The test show could not start.",
-      );
-      return;
-    }
+
+    const beginShow = async () => {
+      const started = await command({ action: "start_live" });
+      if (started?.ok === false) {
+        finish(
+          started.reason === "no_awards"
+            ? "No questions yet — add them in the Awards tab."
+            : "The test show could not start.",
+        );
+        return false;
+      }
+      return true;
+    };
+
+    // A realistic room fills up before the ceremony begins; the stress run opens
+    // the show at once and joins underneath it.
+    if (!cfg.joinFirst && !(await beginShow())) return;
 
     // Do not launch even the first guest until clearing the previous run has finished.
     loops = guests.map((guest, index) => runGuest(guest, index));
-    stage = `Joining ${count} virtual guests…`;
+    stage = cfg.joinFirst
+      ? `Guests arriving — ${count} joining over ${Math.round(cfg.joinWindowMs / 1000)} seconds…`
+      : `Joining ${count} virtual guests…`;
     mark();
-    const joinDeadline = Date.now() + Math.max(30000, count * JOIN_GAP_MS + 45000);
+    const joinDeadline =
+      Date.now() + Math.max(30000, (cfg.joinWindowMs || count * JOIN_GAP_MS) + 45000);
     while (!stopped && Date.now() < joinDeadline && !guests.every((guest) => guest.settled)) {
       await sleep(500);
     }
     if (stopped) return;
+
+    if (cfg.joinFirst) {
+      stage = "Everyone is in — starting the ceremony…";
+      mark();
+      if (!(await beginShow())) return;
+    }
 
     const open = await readStatus(true);
     total = open?.total || 0;
@@ -437,10 +549,21 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
 
       stage = `Voting — question ${round} of ${total || round}`;
       mark();
-      // Every guest in the room answers before the question is closed.
-      const got = await collect(now.award);
+      const openedAt = Date.now();
+      // Realistic: guests tap at their own moment inside a twenty-second window.
+      // Accelerated: everyone answers at once, then stragglers are retried.
+      const got = cfg.voteWindowMs
+        ? await realisticRound(now.award, openedAt)
+        : await collect(now.award);
       if (stopped) return;
       if (!got.ok) stats.shortQuestions.push({ round, missing: got.missing, reason: got.reason });
+
+      if (cfg.voteWindowMs) {
+        // The question stays open for its full window, then closes.
+        const left = openedAt + cfg.voteWindowMs - Date.now();
+        if (left > 0) await sleepWithStop(left);
+        if (stopped) return;
+      }
 
       stage = "Closing and tallying…";
       mark();
@@ -455,9 +578,18 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
         finish(`Closing the question was refused (${closed.value.reason}).`);
         return;
       }
-      // A question is given room to breathe: the app allows only so many writes a
-      // minute, and the tally of one question is three of them.
-      await sleep(2000);
+      if (cfg.voteWindowMs) {
+        // Results animation, time on screen, then a beat before the next one.
+        if (step + 1 < total) {
+          stage = `Results on screen — next question in ${Math.round(cfg.resultsPauseMs / 1000)} seconds`;
+          mark();
+          await sleepWithStop(cfg.resultsPauseMs);
+        }
+      } else {
+        // A question is given room to breathe: the app allows only so many writes
+        // a minute, and the tally of one question is three of them.
+        await sleep(2000);
+      }
       if (stopped) return;
       const moved = step + 1 < total
         ? await timed(() => command({ action: "next", award_uid: now.award.uid }))
@@ -472,7 +604,7 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
         finish("Moving to the next question failed — see the failures below.");
         return;
       }
-      await sleep(1200);
+      if (!cfg.voteWindowMs) await sleep(1200);
     }
 
     if (stopped) return;

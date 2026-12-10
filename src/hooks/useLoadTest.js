@@ -10,6 +10,7 @@ import { createLoadTest } from "@/lib/loadTestRunner";
  */
 export default function useLoadTest(call) {
   const [count, setCount] = useState(50);
+  const [mode, setMode] = useState("realistic");
   const [snap, setSnap] = useState(null);
   const [running, setRunning] = useState(false);
 
@@ -34,6 +35,7 @@ export default function useLoadTest(call) {
     if (runnerRef.current) runnerRef.current.stop();
     const runner = createLoadTest({
       count,
+      mode,
       call,
       guests: { join: joinFn, beat: beatFn, poll: pollFn, vote: voteFn },
       onUpdate: (next) => {
@@ -47,12 +49,12 @@ export default function useLoadTest(call) {
     } finally {
       if (aliveRef.current) setRunning(false);
     }
-  }, [count, call, joinFn, beatFn, pollFn, voteFn]);
+  }, [count, mode, call, joinFn, beatFn, pollFn, voteFn]);
 
   const stop = useCallback(() => {
     runnerRef.current?.stop();
     setRunning(false);
   }, []);
 
-  return { count, setCount, snap, running, start, stop };
+  return { count, setCount, mode, setMode, snap, running, start, stop };
 }
