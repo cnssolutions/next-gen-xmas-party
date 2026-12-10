@@ -2,30 +2,34 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { base44 } from "@/api/base44Client";
 import { deviceKey, leaveNow } from "@/lib/presence";
-import { withRetry } from "@/lib/retry";
-import { getGuestContext, joinEvent, presenceBeat } from "@/lib/show-fns";
+import { withJoinRetry, withRetry } from "@/lib/retry";
+import { getGuestContext, joinEvent, presenceBeat, reportGuestIssue } from "@/lib/show-fns";
 
 /** How often a device says "still here". Jittered per device, so no bursts. */
 const BEAT_MS = 18000;
 /**
- * How often the screen asks what the show is doing. A host tap usually lands
- * through the live subscription first; this clock is the safety net for phones
- * whose socket never connected, so it stays short enough that a new question
- * appears on its own within a couple of seconds. Every read behind it is
- * cached on the server, so a shorter clock costs the database nothing.
+ * How often the screen asks what the show is doing. A host tap lands through the
+ * live subscription first; this clock is the safety net for phones whose socket
+ * never connected. Every read behind it is shared by the whole room and a phone
+ * that has not joined yet costs no database read at all, so a short clock is
+ * cheap: 100 phones poll less than one query per second between them.
  */
-const POLL_MS = 2500;
+const POLL_MS = 3500;
 
 /**
  * The guest connection. One live subscription carries show changes, a cheap
  * heartbeat keeps presence fresh, and a full sync only runs when something
  * actually changed. Failures back off instead of hammering the server, and the
  * last good screen stays on display while it recovers.
+ *
+ * `event` is "live" for the party and "test" for the isolated test event, which
+ * runs this exact code on its own rows.
  */
-export default function useGuestSession() {
+export default function useGuestSession(event = "live") {
   const syncFn = useServerFn(getGuestContext);
   const beatFn = useServerFn(presenceBeat);
   const joinFn = useServerFn(joinEvent);
+  const issueFn = useServerFn(reportGuestIssue);
 
   const [context, setContext] = useState(null);
   const [status, setStatus] = useState("connecting");
@@ -35,6 +39,7 @@ export default function useGuestSession() {
   const keyRef = useRef("");
   const joinedRef = useRef(false);
   const failsRef = useRef(0);
+  const reportedRef = useRef(false);
   const lastSyncRef = useRef(0);
   const aliveRef = useRef(true);
   const syncTimer = useRef(null);
@@ -58,12 +63,24 @@ export default function useGuestSession() {
       inFlight.current = true;
       startedAt.current = Date.now();
       try {
-        const result = await withRetry(() => syncFn({ data: { browser_key: key, fresh } }));
+        const result = await withRetry(() =>
+          syncFn({
+            data: {
+              browser_key: key,
+              fresh,
+              // A phone that believes it has joined asks the server to look for
+              // its own row if the room's shared list has not caught up yet.
+              hint: joinedRef.current,
+              event,
+            },
+          }),
+        );
         if (!aliveRef.current) return;
         failsRef.current = 0;
+        reportedRef.current = false;
         lastSyncRef.current = Date.now();
-        // The server answers with this guest's real row, looking it up directly when
-        // the shared list is a moment behind, so the screen always follows it.
+        // The server answers with this guest's real row, looking it up directly
+        // when the shared list is a moment behind, so the screen always follows it.
         if (result) {
           joinedRef.current = !!result.joined;
           setContext(result);
@@ -76,6 +93,11 @@ export default function useGuestSession() {
         // only a run of failures is worth telling the guest about.
         if (failsRef.current > 3) setStatus("offline");
         else if (failsRef.current > 1) setStatus("reconnecting");
+        // The test event's diagnostics count phones that lost the connection.
+        if (failsRef.current === 3 && !reportedRef.current) {
+          reportedRef.current = true;
+          issueFn({ data: { event } }).catch(() => {});
+        }
       } finally {
         inFlight.current = false;
         if (queued.current && aliveRef.current) {
@@ -84,7 +106,7 @@ export default function useGuestSession() {
         }
       }
     },
-    [syncFn],
+    [syncFn, issueFn, event],
   );
 
   syncRef.current = sync;
@@ -111,10 +133,11 @@ export default function useGuestSession() {
     // deliberate goodbye.
 
     let unsubscribe = () => {};
+    const key_wanted = event === "test" ? "test" : "live";
     try {
-      unsubscribe = base44.entities.ShowState.subscribe((event) => {
-        if (!event?.data || event.type === "delete") return;
-        if (event.data.key !== "live") return;
+      unsubscribe = base44.entities.ShowState.subscribe((pushed) => {
+        if (!pushed?.data || pushed.type === "delete") return;
+        if (pushed.data.key !== key_wanted) return;
         // A restart or a new question lands on the phone almost at once, and the
         // read behind it skips the server's short cache so it is never stale.
         syncSoon(80 + Math.random() * 170, true);
@@ -123,19 +146,22 @@ export default function useGuestSession() {
       // the heartbeat's safety refresh still covers it
     }
 
-    const beat = window.setInterval(() => {
-      if (!keyRef.current) return;
-      if (joinedRef.current) {
-        beatFn({ data: { browser_key: keyRef.current } }).catch(() => {});
-      }
-    }, BEAT_MS + Math.random() * 5000);
+    const beat = window.setInterval(
+      () => {
+        if (!keyRef.current) return;
+        if (joinedRef.current) {
+          beatFn({ data: { browser_key: keyRef.current, event } }).catch(() => {});
+        }
+      },
+      BEAT_MS + Math.random() * 5000,
+    );
 
     // The show lives on the server, so the screen asks for it on a short clock:
     // a host action reaches every phone in a second or two, never minutes.
     const poll = window.setInterval(() => {
       if (document.visibilityState !== "visible") return;
       syncRef.current();
-    }, POLL_MS + Math.random() * 500);
+    }, POLL_MS + Math.random() * 600);
 
     const onVisible = () => {
       if (document.visibilityState !== "visible") return;
@@ -153,7 +179,7 @@ export default function useGuestSession() {
       if (syncTimer.current) window.clearTimeout(syncTimer.current);
       unsubscribe();
     };
-  }, [beatFn, syncSoon]);
+  }, [beatFn, syncSoon, event]);
 
   const join = useCallback(
     async (name) => {
@@ -162,7 +188,9 @@ export default function useGuestSession() {
       setJoining(true);
       setJoinError("");
       try {
-        const result = await joinFn({ data: { browser_key: key, display_name: name } });
+        const result = await withJoinRetry(() =>
+          joinFn({ data: { browser_key: key, display_name: name, event } }),
+        );
         if (!result?.ok) {
           setJoinError(
             result?.reason === "closed"
@@ -190,7 +218,7 @@ export default function useGuestSession() {
         setJoining(false);
       }
     },
-    [joinFn],
+    [joinFn, event],
   );
 
   /** Leave the party: out of the count now, back to the join form. */
@@ -200,8 +228,8 @@ export default function useGuestSession() {
     setContext(null);
     setJoinError("");
     setStatus("connected");
-    await leaveNow(key);
-  }, []);
+    await leaveNow(key, event);
+  }, [event]);
 
   return {
     context,

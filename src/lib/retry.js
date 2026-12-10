@@ -24,6 +24,29 @@ export async function withRetry(call, attempts = 3, delay = 500) {
   throw last;
 }
 
+/**
+ * A join is the one call worth waiting out. When a room fills at once the app can
+ * hit its own per-minute write allowance; the phone waits and lands a moment
+ * later instead of showing an error to a guest who is standing at the door.
+ */
+export async function withJoinRetry(call, attempts = 5) {
+  let last;
+  for (let index = 0; index < attempts; index += 1) {
+    try {
+      return await call();
+    } catch (error) {
+      last = error;
+      const status = Number(error?.status);
+      if (index === attempts - 1 || status === 401 || status === 403) break;
+      const wait = status === 429 ? 2500 * (index + 1) : 900 * (index + 1);
+      await new Promise((resolve) => {
+        setTimeout(resolve, wait);
+      });
+    }
+  }
+  throw last;
+}
+
 /** A readable reason for a tap that failed, without jargon. */
 export function failureText(error, what = "That tap") {
   const status = Number(error?.status);

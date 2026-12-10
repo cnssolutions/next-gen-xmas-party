@@ -2,6 +2,19 @@
   "name": "AwardResult",
   "type": "object",
   "properties": {
+    "namespace": {
+      "type": "string",
+      "enum": [
+        "live",
+        "sim"
+      ],
+      "enumColors": [
+        "green",
+        "gray"
+      ],
+      "default": "live",
+      "description": "sim rows belong to the isolated test event and are never shown in the real show"
+    },
     "snapshot_id": {
       "type": "string"
     },

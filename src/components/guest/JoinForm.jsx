@@ -6,7 +6,7 @@ export default function JoinForm({ joiningOpen, busy, error, onJoin, accent, fon
 
   if (!joiningOpen) {
     return (
-      <div style={{ fontFamily: font, color }}>
+      <div style={{ fontFamily: font, color }} data-testid="guest-join-closed">
         <h1 className="text-3xl font-semibold leading-tight">Joining is closed</h1>
         <p className="mt-3 text-sm opacity-70">
           The host has closed new guests for tonight. Ask a host to reopen joining if you still need
@@ -26,6 +26,7 @@ export default function JoinForm({ joiningOpen, busy, error, onJoin, accent, fon
       </p>
       <form
         className="mt-6 space-y-3"
+        data-testid="guest-join-form"
         onSubmit={(event) => {
           event.preventDefault();
           setTouched(true);
@@ -39,6 +40,8 @@ export default function JoinForm({ joiningOpen, busy, error, onJoin, accent, fon
           placeholder="Your name"
           maxLength={24}
           autoComplete="given-name"
+          name="display_name"
+          data-testid="guest-name-input"
           className="w-full rounded-xl border border-white/15 bg-white/[0.06] px-4 py-3 text-base text-white outline-none placeholder:text-white/30 focus:border-[#c9a45f]/70"
         />
         {touched && tooShort ? (
@@ -52,6 +55,7 @@ export default function JoinForm({ joiningOpen, busy, error, onJoin, accent, fon
         <button
           type="submit"
           disabled={busy}
+          data-testid="guest-join-submit"
           className="w-full rounded-full px-5 py-3 text-sm font-semibold transition disabled:opacity-50"
           style={{ background: accent, color: "#12241b" }}
         >

@@ -17,9 +17,9 @@ const STATUS_LABEL = {
   offline: "Offline · retrying",
 };
 
-export default function GuestApp({ settings }) {
+export default function GuestApp({ settings, event = "live" }) {
   const { context, key, status, join, leave, joining, joinError, refresh, updateContext } =
-    useGuestSession();
+    useGuestSession(event);
   const submitFn = useServerFn(submitBallot);
   const renameFn = useServerFn(renameGuest);
   const [busy, setBusy] = useState(false);
@@ -36,6 +36,7 @@ export default function GuestApp({ settings }) {
           data: {
             browser_key: key,
             picks: [{ award_id: award.uid, nominee_id: nomineeId }],
+            event,
           },
         }),
       );
@@ -68,6 +69,7 @@ export default function GuestApp({ settings }) {
             browser_key: key,
             picks: [{ award_id: awardId, nominee_id: nomineeId }],
             final: false,
+            event,
           },
         }),
       );
@@ -87,7 +89,7 @@ export default function GuestApp({ settings }) {
         nominee_id,
       }));
       const result = await withRetry(() =>
-        submitFn({ data: { browser_key: key, picks, final: true } }),
+        submitFn({ data: { browser_key: key, picks, final: true, event } }),
       );
       if (!result.ok) {
         setNotice(result.reason === "closed" ? "Pre-voting has closed." : "Nothing picked yet.");
@@ -109,7 +111,7 @@ export default function GuestApp({ settings }) {
     setBusy(true);
     setNotice("");
     try {
-      const result = await renameFn({ data: { browser_key: key, display_name: next } });
+      const result = await renameFn({ data: { browser_key: key, display_name: next, event } });
       if (result?.context) {
         updateContext(result.context);
         return true;
@@ -138,7 +140,11 @@ export default function GuestApp({ settings }) {
   const body = () => {
     if (!context) {
       if (status === "connecting") {
-        return <p className="text-sm opacity-60">Opening your ballot…</p>;
+        return (
+          <p className="text-sm opacity-60" data-testid="guest-connecting">
+            Opening your ballot…
+          </p>
+        );
       }
       return (
         <div>
@@ -153,6 +159,7 @@ export default function GuestApp({ settings }) {
           <button
             type="button"
             onClick={refresh}
+            data-testid="guest-retry"
             className="mt-5 rounded-full px-5 py-2.5 text-xs font-semibold uppercase tracking-[0.16em]"
             style={{ background: accent, color: "#12241b" }}
           >
@@ -238,7 +245,11 @@ export default function GuestApp({ settings }) {
   };
 
   return (
-    <main className="relative flex min-h-screen w-full flex-col overflow-hidden bg-[#07120e]">
+    <main
+      className="relative flex min-h-screen w-full flex-col overflow-hidden bg-[#07120e]"
+      data-testid="guest-app"
+      data-event={event}
+    >
       {/* Phones keep the whole scene, sign included, at the top and centre the
           card on the fireplace below it. Wider screens fill the page with it. */}
       <div className="relative aspect-video w-full shrink-0 md:absolute md:inset-0 md:aspect-auto md:h-full">
@@ -260,7 +271,11 @@ export default function GuestApp({ settings }) {
         <div className="w-full max-w-md rounded-3xl border border-white/10 bg-[#0a1a13]/85 px-6 py-9 text-center backdrop-blur-sm">
           <Eyebrow accent={accent} />
           {body()}
-          {notice ? <p className="mt-4 text-xs text-amber-300">{notice}</p> : null}
+          {notice ? (
+            <p className="mt-4 text-xs text-amber-300" data-testid="guest-notice">
+              {notice}
+            </p>
+          ) : null}
           <StatusPill status={status} accent={accent} />
         </div>
       </div>
@@ -287,6 +302,8 @@ function StatusPill({ status, accent }) {
     <p
       className="mt-6 flex items-center justify-center gap-2 text-[10px] uppercase tracking-[0.2em]"
       style={{ color: offline ? "#f0a5a5" : working ? accent : "rgba(255,255,255,0.35)" }}
+      data-testid="guest-status"
+      data-status={status}
     >
       <span
         className="h-1.5 w-1.5 rounded-full"
@@ -299,8 +316,10 @@ function StatusPill({ status, accent }) {
 
 function Waiting({ accent, color, font, name, title, message, actions }) {
   return (
-    <div style={{ fontFamily: font, color }}>
-      <h1 className="text-3xl font-semibold leading-tight">{title}</h1>
+    <div style={{ fontFamily: font, color }} data-testid="guest-waiting">
+      <h1 className="text-3xl font-semibold leading-tight" data-testid="guest-waiting-title">
+        {title}
+      </h1>
       <p className="mt-3 text-sm opacity-70">{message}</p>
       <span
         className="mt-6 inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-[10px] uppercase tracking-[0.2em]"

@@ -6,10 +6,18 @@ import { normalizeSettings, DEFAULT_SETTINGS } from "@/lib/eventSettings";
 import { newId, rows, sortAwards, sortResults, voteShares } from "@/lib/awards";
 import { phaseElapsedMs, showLineup } from "@/lib/showState";
 import { REVEAL_FILL_MS } from "@/lib/reveal";
+import { bump, flushMetrics, noteError, noteVote } from "@/lib/metrics";
 
 const STATE_KEY = "live";
 const SETTINGS_KEY = "main";
 const SIM = "sim";
+
+/**
+ * Two events share this code: the real one, and an isolated test event that runs
+ * the same join, vote and show logic on its own rows. Every reader takes the
+ * namespace it serves; "live" is the default so nothing changes for the party.
+ */
+const nsOf = (event) => (event === "test" ? SIM : "live");
 
 function assertAdmin(context) {
   if (context.user?.role !== "admin") {
@@ -28,25 +36,28 @@ async function readSettings(base44) {
   return list[0] ? normalizeSettings({ ...DEFAULT_SETTINGS, ...list[0] }) : DEFAULT_SETTINGS;
 }
 
-async function readState(base44) {
+const stateIds = { live: "", sim: "" };
+const stateKeyOf = (ns) => (ns === SIM ? "test" : STATE_KEY);
+
+async function readState(base44, ns = "live") {
   // The row's id never changes, so it is worth remembering: every poll after the
   // first is then a point read instead of a query, which keeps the room inside
-  // its query allowance and lets the show state stay fresh.
-  if (stateIdCache) {
+  // its query allowance and lets the show state stay fresh. The live show and
+  // the isolated test event each keep their own row.
+  const known = stateIds[ns];
+  if (known) {
     try {
-      const record = await base44.entities.ShowState.get(stateIdCache);
+      const record = await base44.entities.ShowState.get(known);
       if (record) return record;
     } catch (error) {
       if (error?.status !== 404) throw error;
-      stateIdCache = "";
+      stateIds[ns] = "";
     }
   }
-  const list = await listAll(base44, "ShowState", { key: STATE_KEY }, 5);
-  stateIdCache = list[0]?.id || "";
+  const list = await listAll(base44, "ShowState", { key: stateKeyOf(ns) }, 5);
+  stateIds[ns] = list[0]?.id || "";
   return list[0] || null;
 }
-
-let stateIdCache = "";
 
 const STATE_DEFAULTS = {
   key: STATE_KEY,
@@ -70,10 +81,10 @@ const STATE_DEFAULTS = {
   bg_cue: "",
 };
 
-async function ensureState(base44) {
-  const found = await readStateCached(base44);
+async function ensureState(base44, ns = "live") {
+  const found = await readStateCached(base44, ns);
   if (found) return found;
-  return base44.entities.ShowState.create(STATE_DEFAULTS);
+  return base44.entities.ShowState.create({ ...STATE_DEFAULTS, key: stateKeyOf(ns) });
 }
 
 /** The show state as every screen sees it. No ballots, no names, no picks. */
@@ -105,11 +116,18 @@ async function readAwards(base44) {
   return sortAwards(await listAll(base44, "Award", {}, 200));
 }
 
-async function readResults(base44) {
-  return sortResults(await listAll(base44, "AwardResult", {}, 200));
+async function readResults(base44, ns = "live") {
+  // A test run saves its own reveals, so the real show never sees them.
+  return sortResults(await listAll(base44, "AwardResult", scopeOf(ns), 200));
 }
 
 const LIVE_QUERY = { namespace: { $ne: SIM } };
+const SIM_QUERY = { namespace: SIM };
+
+/** The rows that belong to one event: the party's, or the test event's. */
+function scopeOf(ns) {
+  return ns === SIM ? SIM_QUERY : LIVE_QUERY;
+}
 
 /* --------------------------------------------------------------- presence */
 
@@ -135,27 +153,60 @@ const VIDEOS_TTL = 120000;
 const RESULTS_TTL = 4000;
 const LINEUP_TTL = 60000;
 const SETTINGS_TTL = 60000;
-let publicCache = { at: 0, value: null };
-let stateCache = { at: 0, value: null };
 let lineupCache = { at: 0, value: null };
 let settingsCache = { at: 0, value: null };
-let ballotsCache = { at: 0, value: null };
-let peopleCache = { at: 0, value: null };
 let awardsCache = { at: 0, value: null };
-let resultsCache = { at: 0, value: null };
 let templateCache = { at: 0, value: null };
 let assetCache = { at: 0, value: null };
 let bundleCache = { at: 0, value: null };
 let videosCache = { at: 0, value: null };
 
+/**
+ * Room caches are held per event, so the test run can never warm the party's
+ * numbers and the party can never warm the test's.
+ */
+function slot(map, ns) {
+  let held = map.get(ns);
+  if (!held) {
+    held = { at: 0, value: null };
+    map.set(ns, held);
+  }
+  return held;
+}
+
+const publicCaches = new Map();
+const stateCaches = new Map();
+const ballotsCaches = new Map();
+const peopleCaches = new Map();
+const resultsCaches = new Map();
+
+/**
+ * A join or a vote makes the room's shared copy stale; a hundred of them at once
+ * must not turn into a hundred reads. The shared copy is refreshed at most every
+ * few seconds, which is faster than anyone can see.
+ */
+const ROOM_REFRESH_MS = 3000;
+
+function expireSlot(held) {
+  if (Date.now() - held.at > ROOM_REFRESH_MS) {
+    held.at = 0;
+    held.value = null;
+  }
+}
+
+function expireRoom(ns) {
+  expireSlot(slot(peopleCaches, ns));
+  expireSlot(slot(publicCaches, ns));
+}
+
 function forgetCaches() {
-  publicCache = { at: 0, value: null };
-  stateCache = { at: 0, value: null };
+  publicCaches.clear();
+  stateCaches.clear();
+  ballotsCaches.clear();
+  peopleCaches.clear();
+  resultsCaches.clear();
   lineupCache = { at: 0, value: null };
-  ballotsCache = { at: 0, value: null };
-  peopleCache = { at: 0, value: null };
   awardsCache = { at: 0, value: null };
-  resultsCache = { at: 0, value: null };
   bundleCache = { at: 0, value: null };
 }
 
@@ -167,17 +218,21 @@ async function readAwardsCached(base44) {
   return list;
 }
 
-async function readResultsCached(base44) {
-  if (resultsCache.value && Date.now() - resultsCache.at < RESULTS_TTL) return resultsCache.value;
-  const list = await readResults(base44);
-  resultsCache = { at: Date.now(), value: list };
+async function readResultsCached(base44, ns = "live") {
+  const held = slot(resultsCaches, ns);
+  if (held.value && Date.now() - held.at < RESULTS_TTL) return held.value;
+  const list = await readResults(base44, ns);
+  held.at = Date.now();
+  held.value = list;
   return list;
 }
 
-async function readStateCached(base44) {
-  if (stateCache.value && Date.now() - stateCache.at < STATE_TTL) return stateCache.value;
-  const record = await readState(base44);
-  stateCache = { at: Date.now(), value: record };
+async function readStateCached(base44, ns = "live") {
+  const held = slot(stateCaches, ns);
+  if (held.value && Date.now() - held.at < STATE_TTL) return held.value;
+  const record = await readState(base44, ns);
+  held.at = Date.now();
+  held.value = record;
   return record;
 }
 
@@ -196,18 +251,22 @@ async function readSettingsCached(base44) {
 }
 
 /** The room's ballots, read once and shared by every screen polling at once. */
-async function readBallotsCached(base44) {
-  if (ballotsCache.value && Date.now() - ballotsCache.at < BALLOTS_TTL) return ballotsCache.value;
-  const list = await listAll(base44, "Ballot", LIVE_QUERY, 3000);
-  ballotsCache = { at: Date.now(), value: list };
+async function readBallotsCached(base44, ns = "live") {
+  const held = slot(ballotsCaches, ns);
+  if (held.value && Date.now() - held.at < BALLOTS_TTL) return held.value;
+  const list = await listAll(base44, "Ballot", scopeOf(ns), 3000);
+  held.at = Date.now();
+  held.value = list;
   return list;
 }
 
 /** The room's devices, same idea: one read serves the host, the screen and the guests. */
-async function readPeopleCached(base44) {
-  if (peopleCache.value && Date.now() - peopleCache.at < PEOPLE_TTL) return peopleCache.value;
-  const list = await listAll(base44, "Participant", LIVE_QUERY, 500);
-  peopleCache = { at: Date.now(), value: list };
+async function readPeopleCached(base44, ns = "live") {
+  const held = slot(peopleCaches, ns);
+  if (held.value && Date.now() - held.at < PEOPLE_TTL) return held.value;
+  const list = await listAll(base44, "Participant", scopeOf(ns), 500);
+  held.at = Date.now();
+  held.value = list;
   return list;
 }
 
@@ -320,15 +379,28 @@ async function flushBeats(base44, force = false) {
   // flush costs nothing and keeps the app well inside its write budget.
   if (!force && now - beatFlushAt < 8000) return;
   beatFlushAt = now;
-  const keys = [...beatKeys].slice(0, 400);
-  keys.forEach((key) => beatKeys.delete(key));
+  const entries = [...beatKeys].slice(0, 400);
+  entries.forEach((entry) => beatKeys.delete(entry));
+  // One write per event covers every device that beat since the last flush.
+  const groups = new Map();
+  for (const entry of entries) {
+    const cut = entry.indexOf(":");
+    const ns = entry.slice(0, cut);
+    const key = entry.slice(cut + 1);
+    if (!groups.has(ns)) groups.set(ns, []);
+    groups.get(ns).push(key);
+  }
   try {
-    await base44.entities.Participant.updateMany(
-      { namespace: "live", browser_key: { $in: keys } },
-      { $set: { last_seen: new Date().toISOString() } },
+    await Promise.all(
+      [...groups].map(([ns, list]) =>
+        base44.entities.Participant.updateMany(
+          { ...scopeOf(ns), browser_key: { $in: list } },
+          { $set: { last_seen: new Date().toISOString() } },
+        ),
+      ),
     );
   } catch {
-    keys.forEach((key) => beatKeys.add(key));
+    entries.forEach((entry) => beatKeys.add(entry));
   }
 }
 
@@ -376,9 +448,9 @@ export const getCeremonyBundle = createServerFn({ method: "GET" }).handler(async
  * the music stays in sync.
  */
 export const getShowState = createServerFn({ method: "GET" }).handler(async ({ context }) => {
-  const cached = publicCache.value;
-  if (cached && Date.now() - publicCache.at < PUBLIC_TTL) {
-    return { ...cached, serverNow: Date.now() };
+  const held = slot(publicCaches, "live");
+  if (held.value && Date.now() - held.at < PUBLIC_TTL) {
+    return { ...held.value, serverNow: Date.now() };
   }
 
   const base44 = context.getBase44().asServiceRole;
@@ -416,46 +488,83 @@ export const getShowState = createServerFn({ method: "GET" }).handler(async ({ c
     voters: presence.active,
     votingClosesAt: closesAtFor(pub, settings),
   };
-  publicCache = { at: Date.now(), value };
+  held.at = Date.now();
+  held.value = value;
   return { ...value, serverNow: Date.now() };
 });
 
 /* ---------------------------------------------------------------- guest side */
 
+/** A phone that joined here stays remembered, so a second tap costs no query. */
+const joinMemo = new Map();
+const JOIN_MEMO_MS = 15 * 60 * 1000;
+
+function rememberJoin(row, ns) {
+  if (!row?.browser_key) return;
+  if (joinMemo.size > 800) joinMemo.clear();
+  joinMemo.set(row.browser_key, { row, ns, at: Date.now() });
+}
+
+/**
+ * Who this phone is, cheapest source first: the room's shared list, then what
+ * this server instance just wrote, and only then one direct read — and only for
+ * a phone that says it has already joined. A phone still on the join screen
+ * therefore costs no query at all, however long the room takes to fill.
+ */
+async function findParticipant(base44, browserKey, ns, hint) {
+  if (!browserKey) return null;
+  const people = await readPeopleCached(base44, ns);
+  const found = people.find((row) => row.browser_key === browserKey);
+  if (found) return found;
+  const memo = joinMemo.get(browserKey);
+  if (memo && memo.ns === ns && Date.now() - memo.at < JOIN_MEMO_MS) return memo.row;
+  if (!hint) return null;
+  const mine = await listAll(base44, "Participant", { ...scopeOf(ns), browser_key: browserKey }, 3);
+  if (mine[0]) rememberJoin(mine[0], ns);
+  return mine[0] || null;
+}
+
 /** Everything one guest phone needs to draw its current screen. */
-async function buildGuestContext(base44, browserKey, fresh = false) {
+async function buildGuestContext(base44, browserKey, ns = "live", fresh = false, hint = false) {
   // A change the phone was just pushed reads the state row directly, so the new
   // question can never be served from the short cache from just before it landed.
   const [state, settings] = await Promise.all([
-    fresh ? readState(base44) : readStateCached(base44),
+    fresh ? readState(base44, ns) : readStateCached(base44, ns),
     readSettingsCached(base44),
   ]);
   const pub = effectiveState(toPublicState(state), settings);
-  // The room's rows are read once for everyone, so a full room of phones does
-  // not each cost a database read.
-  const [people, ballots] = await Promise.all([
-    readPeopleCached(base44),
-    readBallotsCached(base44),
-  ]);
-  // The room's list is shared and a few seconds old, so a guest who has just
-  // joined or just reloaded can be missing from it. Their own row is worth one
-  // direct read: otherwise a guest who is still at the party is sent back to the
-  // name form, which is what made a phone need a refresh and a re-join.
-  let participant = browserKey
-    ? people.find((row) => row.browser_key === browserKey) || null
-    : null;
-  if (!participant && browserKey) {
-    const mine = await listAll(base44, "Participant", { ...LIVE_QUERY, browser_key: browserKey }, 3);
-    participant = mine[0] || null;
+  const base = {
+    event: ns === SIM ? "test" : "live",
+    started: pub.showKind === "live",
+    joiningOpen: pub.joiningOpen,
+    votingStatus: pub.votingStatus,
+    votingMode: pub.votingMode,
+    phase: pub.phase,
+    welcomeMessages: pub.welcomeMessages,
+  };
+
+  const participant = await findParticipant(base44, browserKey, ns, hint);
+  if (!participant) {
+    // A phone on the join screen needs nothing else: no ballots, no questions.
+    return {
+      ...base,
+      joined: false,
+      name: "",
+      currentAward: null,
+      myPick: "",
+      awards: [],
+      myPicks: {},
+      ballotStatus: "none",
+    };
   }
-  const ballot = participant
-    ? ballots.find((row) => row.browser_key === browserKey) || null
-    : null;
+
+  const ballots = await readBallotsCached(base44, ns);
+  const ballot = ballots.find((row) => row.browser_key === browserKey) || null;
   const picks = new Map((ballot?.picks || []).map((pick) => [pick.award_id, pick.nominee_id]));
 
   let currentAward = null;
   let awards = [];
-  if (participant && pub.votingStatus === "open") {
+  if (pub.votingStatus === "open") {
     const lineup = await readLineup(base44);
     if (pub.votingMode === "live") {
       if (pub.phase === "question") {
@@ -468,14 +577,9 @@ async function buildGuestContext(base44, browserKey, fresh = false) {
   }
 
   return {
-    joined: !!participant,
-    name: participant?.display_name || "",
-    started: pub.showKind === "live",
-    joiningOpen: pub.joiningOpen,
-    votingStatus: pub.votingStatus,
-    votingMode: pub.votingMode,
-    phase: pub.phase,
-    welcomeMessages: pub.welcomeMessages,
+    ...base,
+    joined: true,
+    name: participant.display_name || "",
     currentAward,
     myPick: currentAward ? picks.get(currentAward.uid) || "" : "",
     awards,
@@ -494,49 +598,58 @@ export const joinEvent = createServerFn({ method: "POST" })
     z.object({
       browser_key: z.string().min(6).max(80),
       display_name: z.string().trim().min(2).max(24),
+      event: z.enum(["live", "test"]).optional(),
     }),
   )
   .handler(async ({ data, context }) => {
     const base44 = context.getBase44().asServiceRole;
-    const pub = toPublicState(await readStateCached(base44));
-    const found = await listAll(
-      base44,
-      "Participant",
-      { ...LIVE_QUERY, browser_key: data.browser_key },
-      5,
-    );
-    const now = new Date().toISOString();
+    const ns = nsOf(data.event);
+    try {
+      const now = new Date().toISOString();
+      const memo = joinMemo.get(data.browser_key);
 
-    if (found.length) {
-      const [keep, ...duplicates] = found;
-      if (duplicates.length) {
-        await Promise.all(duplicates.map((row) => base44.entities.Participant.delete(row.id)));
+      // A phone that taps twice, or retries a join that worked, updates the row
+      // this server instance already wrote: no lookup, no second guest.
+      if (memo && memo.ns === ns && Date.now() - memo.at < JOIN_MEMO_MS) {
+        const updated = await base44.entities.Participant.update(memo.row.id, {
+          display_name: data.display_name,
+          last_seen: now,
+        }).catch(() => null);
+        rememberJoin({ ...memo.row, ...(updated || {}), display_name: data.display_name }, ns);
+        expireRoom(ns);
+        bump(ns, "joins");
+        return {
+          ok: true,
+          returning: true,
+          context: await buildGuestContext(base44, data.browser_key, ns, true, true),
+        };
       }
-      await base44.entities.Participant.update(keep.id, {
+
+      const pub = toPublicState(await readStateCached(base44, ns));
+      if (!pub.joiningOpen) {
+        bump(ns, "join_fail");
+        return { ok: false, reason: "closed" };
+      }
+
+      const created = await base44.entities.Participant.create({
+        browser_key: data.browser_key,
         display_name: data.display_name,
+        namespace: ns,
+        joined_at: now,
         last_seen: now,
       });
-      peopleCache = { at: 0, value: null };
-      publicCache = { at: 0, value: null };
+      rememberJoin(created, ns);
+      expireRoom(ns);
+      bump(ns, "joins");
       return {
         ok: true,
-        returning: true,
-        context: await buildGuestContext(base44, data.browser_key),
+        joined: true,
+        context: await buildGuestContext(base44, data.browser_key, ns, true, true),
       };
+    } catch (error) {
+      noteError(ns, error);
+      throw error;
     }
-
-    if (!pub.joiningOpen) return { ok: false, reason: "closed" };
-
-    await base44.entities.Participant.create({
-      browser_key: data.browser_key,
-      display_name: data.display_name,
-      namespace: "live",
-      joined_at: now,
-      last_seen: now,
-    });
-    peopleCache = { at: 0, value: null };
-    publicCache = { at: 0, value: null };
-    return { ok: true, joined: true, context: await buildGuestContext(base44, data.browser_key) };
   });
 
 /** A guest renaming themselves before the show: one record, never a second one. */
@@ -545,41 +658,76 @@ export const renameGuest = createServerFn({ method: "POST" })
     z.object({
       browser_key: z.string().min(6).max(80),
       display_name: z.string().min(1).max(40),
+      event: z.enum(["live", "test"]).optional(),
     }),
   )
   .handler(async ({ data, context }) => {
     const name = data.display_name.trim().slice(0, 40);
     if (!name) return { ok: false, reason: "empty" };
     const base44 = context.getBase44().asServiceRole;
-    const rows = await listAll(base44, "Participant", { ...LIVE_QUERY, browser_key: data.browser_key }, 3);
-    const row = rows[0];
+    const ns = nsOf(data.event);
+    const row = await findParticipant(base44, data.browser_key, ns, true);
     if (!row) return { ok: false, reason: "not_joined" };
     await base44.entities.Participant.update(row.id, {
       display_name: name,
       last_seen: new Date().toISOString(),
     });
-    peopleCache = { at: 0, value: null };
-    publicCache = { at: 0, value: null };
-    return { ok: true, context: await buildGuestContext(base44, data.browser_key) };
+    rememberJoin({ ...row, display_name: name }, ns);
+    expireRoom(ns);
+    return { ok: true, context: await buildGuestContext(base44, data.browser_key, ns, true, true) };
   });
 
 /** The guest's screen state. Called on changes and as a slow safety net. */
 export const getGuestContext = createServerFn({ method: "GET" })
-  .validator(z.object({ browser_key: z.string().max(80), fresh: z.boolean().optional() }))
+  .validator(
+    z.object({
+      browser_key: z.string().max(80),
+      fresh: z.boolean().optional(),
+      hint: z.boolean().optional(),
+      event: z.enum(["live", "test"]).optional(),
+    }),
+  )
   .handler(async ({ data, context }) => {
     const base44 = context.getBase44().asServiceRole;
-    const result = await buildGuestContext(base44, data.browser_key, data.fresh === true);
-    if (result.joined && data.browser_key) beatKeys.add(data.browser_key);
-    await flushBeats(base44);
-    return result;
+    const ns = nsOf(data.event);
+    try {
+      const result = await buildGuestContext(
+        base44,
+        data.browser_key,
+        ns,
+        data.fresh === true,
+        data.hint === true,
+      );
+      if (result.joined && data.browser_key) beatKeys.add(`${ns}:${data.browser_key}`);
+      await flushBeats(base44);
+      bump(ns, "polls");
+      await flushMetrics(base44);
+      return result;
+    } catch (error) {
+      noteError(ns, error);
+      bump(ns, "poll_fail");
+      throw error;
+    }
   });
 
 /** A heartbeat that never reads the table: the flush is shared by the room. */
 export const presenceBeat = createServerFn({ method: "POST" })
-  .validator(z.object({ browser_key: z.string().min(6).max(80) }))
+  .validator(z.object({ browser_key: z.string().min(6).max(80), event: z.enum(["live", "test"]).optional() }))
   .handler(async ({ data, context }) => {
-    beatKeys.add(data.browser_key);
+    beatKeys.add(`${nsOf(data.event)}:${data.browser_key}`);
     await flushBeats(context.getBase44().asServiceRole);
+    return { ok: true };
+  });
+
+/**
+ * A phone that lost the connection says so once. It touches nothing but the
+ * test event's counters, so the diagnostics can tell a slow vote from a phone
+ * that never reached the server at all.
+ */
+export const reportGuestIssue = createServerFn({ method: "POST" })
+  .validator(z.object({ event: z.enum(["live", "test"]).optional() }))
+  .handler(async ({ data }) => {
+    bump(nsOf(data.event), "conn_fail");
     return { ok: true };
   });
 
@@ -591,24 +739,33 @@ export const submitBallot = createServerFn({ method: "POST" })
         .array(z.object({ award_id: z.string().max(80), nominee_id: z.string().max(80) }))
         .max(80),
       final: z.boolean().optional(),
+      event: z.enum(["live", "test"]).optional(),
     }),
   )
   .handler(async ({ data, context }) => {
     const base44 = context.getBase44().asServiceRole;
+    const ns = nsOf(data.event);
+    const startedAt = Date.now();
+    try {
     // A vote is the busiest call of the night, so it reads only what it must and
     // leans on the shared room caches for everything else: one query per vote.
-    const [settings, people, ballots, lineup] = await Promise.all([
+    const [settings, lineup] = await Promise.all([
       readSettingsCached(base44),
-      readPeopleCached(base44),
-      readBallotsCached(base44),
       readLineup(base44),
     ]);
-    const pub = effectiveState(toPublicState(await readState(base44)), settings);
-    if (pub.votingStatus !== "open") return { ok: false, reason: "closed" };
+    const pub = effectiveState(toPublicState(await readState(base44, ns)), settings);
+    if (pub.votingStatus !== "open") {
+      noteVote(ns, Date.now() - startedAt, false);
+      return { ok: false, reason: "closed" };
+    }
 
-    const participant = people.find((row) => row.browser_key === data.browser_key) || null;
-    if (!participant) return { ok: false, reason: "join" };
+    const participant = await findParticipant(base44, data.browser_key, ns, true);
+    if (!participant) {
+      noteVote(ns, Date.now() - startedAt, false);
+      return { ok: false, reason: "join" };
+    }
 
+    const ballots = await readBallotsCached(base44, ns);
     const allowed = new Map(
       lineup.map((award) => [
         award.uid,
@@ -633,13 +790,16 @@ export const submitBallot = createServerFn({ method: "POST" })
       accepted += 1;
     }
 
-    if (!accepted && !ballot) return { ok: false, reason: "empty" };
+    if (!accepted && !ballot) {
+      noteVote(ns, Date.now() - startedAt, false);
+      return { ok: false, reason: "empty" };
+    }
 
     const picks = [...merged].map(([award_id, nominee_id]) => ({ award_id, nominee_id }));
     const status = pub.votingMode === "live" ? "submitted" : data.final ? "submitted" : "draft";
     const payload = {
       browser_key: data.browser_key,
-      namespace: "live",
+      namespace: ns,
       mode: pub.votingMode,
       picks,
       status,
@@ -649,16 +809,22 @@ export const submitBallot = createServerFn({ method: "POST" })
     if (ballot) await base44.entities.Ballot.update(ballot.id, payload);
     else await base44.entities.Ballot.create(payload);
     // The screen's "12 / 50 voted" counts this vote on the next poll.
-    ballotsCache = { at: 0, value: null };
-    publicCache = { at: 0, value: null };
+    expireSlot(slot(ballotsCaches, ns));
+    expireRoom(ns);
 
+    noteVote(ns, Date.now() - startedAt, true);
     return { ok: true, count: picks.length, status };
+    } catch (error) {
+      noteError(ns, error);
+      noteVote(ns, Date.now() - startedAt, false);
+      throw error;
+    }
   });
 
 /* -------------------------------------------------------------- tally logic */
 
-async function countPicks(base44, onlySubmitted) {
-  const ballots = await listAll(base44, "Ballot", LIVE_QUERY, 3000);
+async function countPicks(base44, onlySubmitted, ns = "live") {
+  const ballots = await listAll(base44, "Ballot", scopeOf(ns), 3000);
   const counts = new Map();
   for (const ballot of ballots) {
     if (onlySubmitted && ballot.status !== "submitted") continue;
@@ -671,7 +837,7 @@ async function countPicks(base44, onlySubmitted) {
   return counts;
 }
 
-function resultRows(awards, counts, snapshotId) {
+function resultRows(awards, counts, snapshotId, ns = "live") {
   return awards.map((award, index) => {
     const nominees = voteShares(
       (award.nominees || []).map((nominee) => ({
@@ -684,6 +850,7 @@ function resultRows(awards, counts, snapshotId) {
     const max = nominees.reduce((best, nominee) => Math.max(best, nominee.votes), 0);
     const tie = total > 0 && nominees.filter((nominee) => nominee.votes === max).length > 1;
     return {
+      namespace: ns,
       snapshot_id: snapshotId,
       award_id: award.uid,
       order: index,
@@ -781,19 +948,25 @@ export const hostAction = createServerFn({ method: "POST" })
         "play_egg",
       ]),
       value: z.union([z.boolean(), z.string(), z.number()]).optional(),
+      event: z.enum(["live", "test"]).optional(),
     }),
   )
   .handler(async ({ data, context }) => {
     assertAdmin(context);
-    return applyHostAction(context.getBase44().asServiceRole, data.action, data.value);
+    return applyHostAction(
+      context.getBase44().asServiceRole,
+      data.action,
+      data.value,
+      nsOf(data.event),
+    );
   });
 
 /**
  * The host's actions themselves, free of any auth so the exact same code can be
  * rehearsed and tested: the handler above only decides who may press the button.
  */
-export const applyHostAction = (async (base44, action, value) => {
-    const state = await ensureState(base44);
+export const applyHostAction = (async (base44, action, value, ns = "live") => {
+    const state = await ensureState(base44, ns);
     const current = toPublicState(state);
     const now = Date.now();
     const elapsed = phaseElapsedMs(current, now);
@@ -846,10 +1019,10 @@ export const applyHostAction = (async (base44, action, value) => {
         if (current.votingMode === "live") {
           const award = lineup.find((item) => item.uid === current.currentAwardUid) || lineup[current.index];
           if (!award) return { ok: false, reason: "no_awards" };
-          const counts = await countPicks(base44, false);
+          const counts = await countPicks(base44, false, ns);
           const snapshotId = newId();
-          const rowsOut = resultRows([award], counts, snapshotId);
-          await base44.entities.AwardResult.deleteMany({ award_id: award.uid });
+          const rowsOut = resultRows([award], counts, snapshotId, ns);
+          await base44.entities.AwardResult.deleteMany({ ...scopeOf(ns), award_id: award.uid });
           await base44.entities.AwardResult.bulkCreate(rowsOut);
           Object.assign(patch, {
             voting_status: "closed",
@@ -863,10 +1036,13 @@ export const applyHostAction = (async (base44, action, value) => {
           });
           message = "Voting closed. Results are revealing.";
         } else {
-          const counts = await countPicks(base44, true);
+          const counts = await countPicks(base44, true, ns);
           const snapshotId = newId();
-          const rowsOut = resultRows(lineup, counts, snapshotId);
-          await base44.entities.AwardResult.deleteMany({ snapshot_id: { $exists: true } });
+          const rowsOut = resultRows(lineup, counts, snapshotId, ns);
+          await base44.entities.AwardResult.deleteMany({
+            ...scopeOf(ns),
+            snapshot_id: { $exists: true },
+          });
           if (rowsOut.length) await base44.entities.AwardResult.bulkCreate(rowsOut);
           Object.assign(patch, {
             voting_status: "closed",
@@ -941,8 +1117,8 @@ export const applyHostAction = (async (base44, action, value) => {
         // Back to the beginning of the run: this run's votes and reveals go,
         // the room stays joined and ready to go again.
         await Promise.all([
-          base44.entities.Ballot.deleteMany(LIVE_QUERY),
-          base44.entities.AwardResult.deleteMany({ snapshot_id: { $exists: true } }),
+          base44.entities.Ballot.deleteMany(scopeOf(ns)),
+          base44.entities.AwardResult.deleteMany({ ...scopeOf(ns), snapshot_id: { $exists: true } }),
         ]);
         Object.assign(patch, {
           voting_status: "waiting",
@@ -1028,13 +1204,13 @@ export const applyHostAction = (async (base44, action, value) => {
         // go with it, so the room's totals never count someone who is not here.
         const id = typeof value === "string" ? value : "";
         if (!id) return { ok: false, reason: "no_guest" };
-        const found = await listAll(base44, "Participant", { ...LIVE_QUERY, id }, 1);
+        const found = await listAll(base44, "Participant", { ...scopeOf(ns), id }, 1);
         const person = found[0];
         if (!person) return { ok: false, reason: "no_guest" };
         await base44.entities.Participant.delete(person.id);
         if (person.browser_key) {
           await base44.entities.Ballot.deleteMany({
-            ...LIVE_QUERY,
+            ...scopeOf(ns),
             browser_key: person.browser_key,
           });
         }
@@ -1044,17 +1220,17 @@ export const applyHostAction = (async (base44, action, value) => {
       case "clear_guests": {
         // The whole room is emptied: names and this run's votes, nothing else.
         await Promise.all([
-          base44.entities.Participant.deleteMany(LIVE_QUERY),
-          base44.entities.Ballot.deleteMany(LIVE_QUERY),
+          base44.entities.Participant.deleteMany(scopeOf(ns)),
+          base44.entities.Ballot.deleteMany(scopeOf(ns)),
         ]);
         message = "Guest list cleared.";
         break;
       }
       case "clear_event": {
         await Promise.all([
-          base44.entities.Ballot.deleteMany(LIVE_QUERY),
-          base44.entities.Participant.deleteMany(LIVE_QUERY),
-          base44.entities.AwardResult.deleteMany({ snapshot_id: { $exists: true } }),
+          base44.entities.Ballot.deleteMany(scopeOf(ns)),
+          base44.entities.Participant.deleteMany(scopeOf(ns)),
+          base44.entities.AwardResult.deleteMany({ ...scopeOf(ns), snapshot_id: { $exists: true } }),
         ]);
         Object.assign(patch, {
           voting_status: "waiting",
@@ -1100,171 +1276,15 @@ export const applyHostAction = (async (base44, action, value) => {
       patch.bg_cue = "";
     }
 
-    const updated = await base44.entities.ShowState.update(state.id, { ...patch, key: STATE_KEY });
+    const updated = await base44.entities.ShowState.update(state.id, {
+      ...patch,
+      key: stateKeyOf(ns),
+    });
     forgetCaches();
     return { ok: true, message, state: toPublicState(updated) };
   });
 
-/* --------------------------------------------------------------- load test */
-
-async function runBatches(items, size, worker, errors) {
-  let done = 0;
-  for (let start = 0; start < items.length; start += size) {
-    const batch = items.slice(start, start + size);
-    await Promise.all(
-      batch.map(async (item, offset) => {
-        try {
-          await worker(item, start + offset);
-          done += 1;
-        } catch (error) {
-          errors.push(String(error?.message || error || "failed"));
-        }
-      }),
-    );
-  }
-  return done;
-}
-
-/**
- * 50 simulated guests against isolated test data. Every row is written with
- * namespace "sim", never counted by the event, and deleted again before the
- * call returns.
- */
-export const runLoadTest = createServerFn({ method: "POST" })
-  .middleware([requireUser])
-  .validator(z.object({ sessions: z.number().min(5).max(80).optional() }))
-  .handler(async ({ data, context }) => {
-    assertAdmin(context);
-    const base44 = context.getBase44().asServiceRole;
-    const awards = showLineup(await readAwards(base44));
-    if (!awards.length) return { ok: false, reason: "no_awards" };
-
-    const total = Math.round(data.sessions || 50);
-    const stamp = newId();
-    const keys = Array.from({ length: total }, (_, index) => `sim-${stamp}-${index}`);
-    const errors = [];
-    const started = Date.now();
-
-    const joined = await runBatches(
-      keys,
-      10,
-      (key, index) =>
-        base44.entities.Participant.create({
-          browser_key: key,
-          display_name: `Test guest ${index + 1}`,
-          namespace: SIM,
-          joined_at: new Date().toISOString(),
-        }),
-      errors,
-    );
-
-    const voted = await runBatches(
-      keys,
-      10,
-      (key) => {
-        const picks = awards
-          .map((award) => ({
-            award_id: award.uid,
-            nominee_id: award.nominees?.[0]?.id || "",
-          }))
-          .filter((pick) => pick.nominee_id);
-        return base44.entities.Ballot.create({
-          browser_key: key,
-          namespace: SIM,
-          mode: "pre",
-          status: "submitted",
-          submitted_at: new Date().toISOString(),
-          picks,
-        });
-      },
-      errors,
-    );
-
-    const ms = Date.now() - started;
-
-    await Promise.all([
-      base44.entities.Ballot.deleteMany({ namespace: SIM }),
-      base44.entities.Participant.deleteMany({ namespace: SIM }),
-    ]);
-
-    return {
-      ok: true,
-      sessions: total,
-      joined,
-      voted,
-      errors: errors.length,
-      firstError: errors[0] || "",
-      ms,
-      finishedAt: new Date().toISOString(),
-    };
-  });
-
-/* ------------------------------------------------------------------ lineup */
-
-const nomineeSchema = z.object({ id: z.string().max(80), name: z.string().max(120) });
-
-const bgVideoSchema = z.object({
-  moment: z.enum(["question", "results", "winner"]),
-  video_id: z.string().max(80),
-  start: z.enum(["moment", "delay", "manual"]),
-  delay: z.number().min(0).max(120),
-  loop: z.boolean(),
-});
-
-const awardSchema = z.object({
-  uid: z.string().max(80),
-  question: z.string().max(300),
-  results_title: z.string().max(120),
-  enabled: z.boolean(),
-  is_bonus: z.boolean(),
-  reveal_asset_id: z.string().max(80),
-  nominees: z.array(nomineeSchema).max(40),
-  bg_videos: z.array(bgVideoSchema).max(3),
-});
-
-export const getLineup = createServerFn({ method: "GET" })
-  .middleware([requireUser])
-  .handler(async ({ context }) => {
-    const base44 = context.getBase44().asServiceRole;
-    return { awards: await readAwards(base44) };
-  });
-
-export const saveAwards = createServerFn({ method: "POST" })
-  .middleware([requireUser])
-  .validator(z.object({ awards: z.array(awardSchema).max(80) }))
-  .handler(async ({ data, context }) => {
-    assertAdmin(context);
-    const base44 = context.getBase44().asServiceRole;
-    const existing = await listAll(base44, "Award", {}, 200);
-    const byUid = new Map(existing.map((record) => [record.uid, record]));
-
-    const keep = new Set();
-    const jobs = data.awards.map((award, index) => {
-      keep.add(award.uid);
-      const payload = {
-        uid: award.uid,
-        order: index,
-        question: award.question,
-        results_title: award.results_title,
-        enabled: award.enabled,
-        is_bonus: award.is_bonus,
-        reveal_asset_id: award.reveal_asset_id,
-        nominees: award.nominees,
-        bg_videos: award.bg_videos,
-      };
-      const found = byUid.get(award.uid);
-      return found
-        ? base44.entities.Award.update(found.id, payload)
-        : base44.entities.Award.create(payload);
-    });
-
-    const saved = await Promise.all(jobs);
-    const removed = existing.filter((record) => !keep.has(record.uid));
-    await Promise.all(removed.map((record) => base44.entities.Award.delete(record.id)));
-    forgetCaches();
-
-    return { awards: sortAwards(saved) };
-  });
+/* ------------------------------------------------------------------- media */
 
 /** Admin changed the clip library: the next projector read sees it at once. */
 export function forgetVideoCache() {
@@ -1272,86 +1292,12 @@ export function forgetVideoCache() {
   bundleCache = { at: 0, value: null };
 }
 
-/* ------------------------------------------------------- studio: templates */
+/** Admin changed stage artwork or a template: the stage reads the new one. */
+export function forgetMediaCaches() {
+  templateCache = { at: 0, value: null };
+  assetCache = { at: 0, value: null };
+  bundleCache = { at: 0, value: null };
+}
 
-const templateSchema = z.object({
-  key: z.enum(["question", "reveal", "results"]),
-  font_family: z.string().max(60),
-  art_asset_id: z.string().max(80),
-  art_x: z.number(),
-  art_y: z.number(),
-  art_w: z.number(),
-  text_x: z.number(),
-  text_y: z.number(),
-  text_w: z.number(),
-  text_size: z.number(),
-  sub_size: z.number(),
-  support_size: z.number(),
-  line_gap: z.number(),
-  panel_opacity: z.number(),
-  panel_pad: z.number(),
-  text_align: z.enum(["left", "center", "right"]),
-  text_color: z.string().max(24),
-  stocking_empty_id: z.string().max(80),
-  stocking_full_id: z.string().max(80),
-  stocking_x: z.number(),
-  stocking_y: z.number(),
-  stocking_w: z.number(),
-  stocking_h: z.number(),
-});
-
-export const getStudio = createServerFn({ method: "GET" })
-  .middleware([requireUser])
-  .handler(async ({ context }) => {
-    const base44 = context.getBase44().asServiceRole;
-    const [templates, assets] = await Promise.all([
-      listAll(base44, "StageTemplate", {}, 20),
-      listAll(base44, "Asset", {}, 200),
-    ]);
-    return { templates, assets };
-  });
-
-export const saveTemplate = createServerFn({ method: "POST" })
-  .middleware([requireUser])
-  .validator(z.object({ template: templateSchema }))
-  .handler(async ({ data, context }) => {
-    assertAdmin(context);
-    const base44 = context.getBase44().asServiceRole;
-    const existing = await listAll(base44, "StageTemplate", { key: data.template.key }, 5);
-    const saved = existing[0]
-      ? await base44.entities.StageTemplate.update(existing[0].id, data.template)
-      : await base44.entities.StageTemplate.create(data.template);
-    templateCache = { at: 0, value: null };
-    bundleCache = { at: 0, value: null };
-    return { template: saved };
-  });
-
-export const createAsset = createServerFn({ method: "POST" })
-  .middleware([requireUser])
-  .validator(
-    z.object({
-      name: z.string().max(120),
-      kind: z.enum(["image", "video", "audio"]),
-      url: z.string().max(1200),
-    }),
-  )
-  .handler(async ({ data, context }) => {
-    assertAdmin(context);
-    const base44 = context.getBase44().asServiceRole;
-    const asset = await base44.entities.Asset.create(data);
-    assetCache = { at: 0, value: null };
-    bundleCache = { at: 0, value: null };
-    return { asset };
-  });
-
-export const deleteAsset = createServerFn({ method: "POST" })
-  .middleware([requireUser])
-  .validator(z.object({ id: z.string().max(80) }))
-  .handler(async ({ data, context }) => {
-    assertAdmin(context);
-    const base44 = context.getBase44().asServiceRole;
-    await base44.entities.Asset.delete(data.id);
-    assetCache = { at: 0, value: null };
-    bundleCache = { at: 0, value: null };
-    return { ok: true };
-  });
+/** The studio, lineup and test-event screens share these readers and caches. */
+export { forgetCaches, listAll, readAwards, readPeopleCached, readPresence, readStateCached };

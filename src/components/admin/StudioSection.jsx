@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import CeremonyStage from "@/components/stage/CeremonyStage";
 import AssetSlot from "@/components/admin/AssetSlot";
 import { SectionCard } from "@/components/admin/AdminFields";
-import { saveTemplate } from "@/lib/show-fns";
+import { saveTemplate } from "@/lib/studio-fns";
 import { FONT_OPTIONS } from "@/lib/eventSettings";
 import {
   DEFAULT_TEMPLATES,

@@ -12,7 +12,9 @@ import StudioSection from "@/components/admin/StudioSection";
 import ShowSection from "@/components/admin/ShowSection";
 import EventSection from "@/components/admin/EventSection";
 import BackgroundsSection from "@/components/admin/BackgroundsSection";
-import { getHostSummary, getStudio } from "@/lib/show-fns";
+import DiagnosticsSection from "@/components/admin/DiagnosticsSection";
+import { getHostSummary } from "@/lib/show-fns";
+import { getStudio } from "@/lib/studio-fns";
 import { getBackgroundVideos } from "@/lib/background-fns";
 
 const TABS = [
@@ -24,6 +26,7 @@ const TABS = [
   { key: "awards", label: "Awards" },
   { key: "studio", label: "Studio" },
   { key: "show", label: "Show" },
+  { key: "diagnostics", label: "Diagnostics" },
 ];
 
 const TAB_HINTS = {
@@ -36,6 +39,8 @@ const TAB_HINTS = {
   awards: "Paste your questions and nominees, then reorder, disable or mark one bonus question.",
   studio: "Upload your overlays and place the artwork and live text on the shared 16:9 stage.",
   show: "Run the ceremony: voting, rehearsal, live playback, timings, sound and the tree.",
+  diagnostics:
+    "A real load test: 100 phones on the isolated test event, with live joins, votes, errors and response times.",
 };
 
 /** The published app's own /join address, never a preview or localhost. */
@@ -289,6 +294,7 @@ function AdminWorkspace() {
                 dirty={dirty}
               />
             ) : null}
+            {tab === "diagnostics" ? <DiagnosticsSection /> : null}
           </div>
         )}
       </div>

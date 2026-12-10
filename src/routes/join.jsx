@@ -14,6 +14,9 @@ export const Route = createFileRoute("/join")({
       return { settings: DEFAULT_SETTINGS, hasSaved: false };
     }
   },
+  // ?event=test opens the isolated test event: the same guest page and the same
+  // join, vote and presence code, on its own rows.
+  validateSearch: (search) => (search?.event === "test" ? { event: "test" } : {}),
   head: () => ({
     meta: [
       { title: "Vote now | Next Gen Xmas Party" },
@@ -25,5 +28,6 @@ export const Route = createFileRoute("/join")({
 
 function JoinPage() {
   const { settings } = Route.useLoaderData();
-  return <GuestApp settings={settings} />;
+  const { event } = Route.useSearch();
+  return <GuestApp settings={settings} event={event || "live"} />;
 }

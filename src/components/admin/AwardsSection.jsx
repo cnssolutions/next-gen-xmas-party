@@ -3,7 +3,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import { parseAwardList, newId } from "@/lib/awards";
 import { normalizeAssignments } from "@/lib/backgrounds";
-import { getLineup, saveAwards } from "@/lib/show-fns";
+import { getLineup, saveAwards } from "@/lib/studio-fns";
 import { SectionCard } from "@/components/admin/AdminFields";
 import AwardRow from "@/components/admin/AwardRow";
 

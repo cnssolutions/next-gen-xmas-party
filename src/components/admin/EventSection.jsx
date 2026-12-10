@@ -2,7 +2,6 @@ import { useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import { SectionCard, TextField, ToggleRow } from "@/components/admin/AdminFields";
-import LoadTestPanel from "@/components/admin/LoadTestPanel";
 import { hostAction } from "@/lib/show-fns";
 import { isUsableGuestUrl, qrImageUrl } from "@/lib/eventSettings";
 
@@ -217,7 +216,15 @@ export default function EventSection({ draft, update, summary, onChanged }) {
         </button>
       </SectionCard>
 
-      <LoadTestPanel />
+      <SectionCard
+        title="Test the app at scale"
+        description="Real browser sessions, on their own isolated event: open the Diagnostics tab to start a test run and watch it live."
+      >
+        <p className="text-xs text-white/35">
+          The test event runs the same join, question and vote code as the party, on separate guests,
+          ballots and results. Nothing it does can reach the real event.
+        </p>
+      </SectionCard>
     </div>
   );
 }

@@ -25,7 +25,7 @@ export default function BallotFlow({
 
   if (done) {
     return (
-      <div className="w-full" style={{ fontFamily: font, color }}>
+      <div className="w-full" style={{ fontFamily: font, color }} data-testid="ballot-confirmed">
         <h1 className="text-3xl font-semibold leading-tight">Your ballot is in</h1>
         <p className="mt-3 text-sm opacity-70">
           {answered} of {awards.length} answered. Winners are revealed on the big screen during the
@@ -96,6 +96,7 @@ export default function BallotFlow({
             type="button"
             onClick={onSubmit}
             disabled={busy || answered === 0}
+            data-testid="ballot-submit"
             className="flex-1 rounded-full px-5 py-3 text-sm font-semibold transition disabled:opacity-40"
             style={{ background: accent, color: "#12241b" }}
           >
@@ -133,7 +134,7 @@ export default function BallotFlow({
       <h1 className="mt-5 text-2xl font-semibold leading-snug">{award.question}</h1>
 
       <div className="mt-5 space-y-2">
-        {award.nominees.map((nominee) => {
+        {award.nominees.map((nominee, index) => {
           const chosen = picks[award.uid] === nominee.id;
           return (
             <button
@@ -141,6 +142,9 @@ export default function BallotFlow({
               type="button"
               disabled={busy}
               onClick={() => onPick(award.uid, nominee.id)}
+              data-testid={`ballot-option-${index}`}
+              data-nominee-id={nominee.id}
+              data-selected={chosen ? "true" : "false"}
               className="flex w-full items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left text-base transition disabled:opacity-60"
               style={{
                 borderColor: chosen ? accent : "rgba(255,255,255,0.14)",

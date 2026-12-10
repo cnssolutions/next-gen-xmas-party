@@ -22,7 +22,10 @@ export const Route = createFileRoute("/api/public-routes/presence")({
         }
 
         const base44 = context.getBase44().asServiceRole;
-        await base44.entities.Participant.deleteMany({ namespace: "live", browser_key: key });
+        // Only this one device, and only in the event it came from: a test guest
+        // leaving can never drop a real one.
+        const namespace = body?.event === "test" ? "sim" : "live";
+        await base44.entities.Participant.deleteMany({ namespace, browser_key: key });
         return Response.json({ ok: true });
       },
     },

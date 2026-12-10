@@ -71,13 +71,13 @@ export function closeTab(id) {
 }
 
 /** The guest tapped Leave: drop this device from the count and wait for it. */
-export async function leaveNow(browserKey) {
+export async function leaveNow(browserKey, event = "live") {
   if (!browserKey) return;
   try {
     await fetch(LEAVE_URL, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ action: "leave", browser_key: browserKey }),
+      body: JSON.stringify({ action: "leave", browser_key: browserKey, event }),
     });
   } catch {
     // the heartbeat expiry covers it either way

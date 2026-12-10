@@ -3,7 +3,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import { base44 } from "@/api/base44Client";
 import { Image } from "@/components/ui/image";
-import { createAsset } from "@/lib/show-fns";
+import { createAsset } from "@/lib/studio-fns";
 
 function kindOf(type) {
   if (String(type).startsWith("video")) return "video";

@@ -1,0 +1,108 @@
+{
+  "name": "TestRun",
+  "type": "object",
+  "properties": {
+    "run_key": {
+      "type": "string",
+      "default": "test",
+      "description": "Singleton row for the isolated test event"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "idle",
+        "running",
+        "finished"
+      ],
+      "enumColors": [
+        "gray",
+        "green",
+        "blue"
+      ],
+      "default": "idle"
+    },
+    "started_at": {
+      "type": "string"
+    },
+    "ended_at": {
+      "type": "string"
+    },
+    "joins": {
+      "type": "number",
+      "default": 0,
+      "description": "Guests who joined the test event"
+    },
+    "join_fail": {
+      "type": "number",
+      "default": 0
+    },
+    "votes_ok": {
+      "type": "number",
+      "default": 0
+    },
+    "votes_fail": {
+      "type": "number",
+      "default": 0
+    },
+    "errors": {
+      "type": "number",
+      "default": 0,
+      "description": "Requests that failed with a server error"
+    },
+    "rate_limited": {
+      "type": "number",
+      "default": 0,
+      "description": "Requests refused because the app hit a rate limit (429)"
+    },
+    "conn_fail": {
+      "type": "number",
+      "default": 0,
+      "description": "Guest phones that reported losing the connection"
+    },
+    "polls": {
+      "type": "number",
+      "default": 0
+    },
+    "poll_fail": {
+      "type": "number",
+      "default": 0
+    },
+    "vote_ms": {
+      "type": "number",
+      "default": 0,
+      "description": "Sum of vote response times, so the average can be derived"
+    },
+    "vote_max_ms": {
+      "type": "number",
+      "default": 0
+    },
+    "updated_at": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "run_key"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

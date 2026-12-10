@@ -73,6 +73,7 @@ export default function WaitingActions({ name, accent, busy, onRename, onLeave }
           setError("");
           setEditing(true);
         }}
+        data-testid="guest-change-name"
         className="rounded-full border px-4 py-2 text-[10px] font-semibold uppercase tracking-[0.16em]"
         style={{ borderColor: `${accent}66`, color: accent }}
       >
@@ -82,6 +83,7 @@ export default function WaitingActions({ name, accent, busy, onRename, onLeave }
         type="button"
         onClick={onLeave}
         disabled={busy}
+        data-testid="guest-leave"
         className="rounded-full border border-white/15 px-4 py-2 text-[10px] font-semibold uppercase tracking-[0.16em] text-white/60 disabled:opacity-60"
       >
         Leave party
