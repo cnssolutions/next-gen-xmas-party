@@ -47,6 +47,24 @@ const blank = () => ({
 
 const INC = Object.keys(blank());
 
+/** Every counter at zero, so a run can start a count that is only its own. */
+export function zeroCounters() {
+  return blank();
+}
+
+/**
+ * A new run starts its own count. Counters are deltas held by this instance and
+ * added into the row, so anything left over from an earlier run would otherwise
+ * be reported as part of the next one — which is how a run of 50 guests could
+ * show more vote attempts than it ever sent.
+ */
+export function resetMetrics() {
+  bucket = blank();
+  maxMs = 0;
+  flushAt = 0;
+  runId = "";
+}
+
 let bucket = blank();
 let maxMs = 0;
 let flushAt = 0;

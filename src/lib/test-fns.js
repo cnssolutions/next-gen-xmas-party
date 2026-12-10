@@ -11,7 +11,7 @@ import {
   readStateCached,
 } from "@/lib/show-fns";
 import { showLineup, toPublicState } from "@/lib/showState";
-import { flushMetrics, forgetRun, peek } from "@/lib/metrics";
+import { flushMetrics, forgetRun, peek, resetMetrics, zeroCounters } from "@/lib/metrics";
 
 const SIM = "sim";
 
@@ -259,7 +259,7 @@ const LOAD_ACTIONS = [
   "set_joining",
 ];
 
-const LOAD_ENUM = ["status", ...LOAD_ACTIONS];
+const LOAD_ENUM = ["status", "verify", ...LOAD_ACTIONS];
 
 /** A 36-character random secret for the tester link. */
 function newToken() {
@@ -336,13 +336,104 @@ async function loadStatus(base44) {
   return value;
 }
 
+/** Every counter back to zero, so a run reports only what that run did. */
+async function resetRunCounters(base44, id) {
+  resetMetrics();
+  await base44.entities.TestRun.update(id, {
+    ...zeroCounters(),
+    vote_max_ms: 0,
+    status: "running",
+    started_at: new Date().toISOString(),
+    ended_at: "",
+    updated_at: new Date().toISOString(),
+  });
+  runFreshAt = 0;
+  diagCache = { at: 0, value: null };
+}
+
+/**
+ * The run checked against the table itself.
+ *
+ * The counters say what the server was asked to do. This reads the saved ballots
+ * straight from the table — no cache, no buffer — and compares them with the
+ * guests who are actually in the room, so a run cannot be reported as successful
+ * while votes are missing or were only ever held in memory.
+ */
+async function verifyTest(base44) {
+  // This instance's own counters go in first, so the row is the whole story.
+  await flushMetrics(base44, true);
+  const runRows = await base44.entities.TestRun.filter({ run_key: "test" }, { limit: 5 });
+  const run = (Array.isArray(runRows) ? runRows : runRows?.items || [])[0] || null;
+
+  const [people, awards] = await Promise.all([
+    readPeopleCached(base44, SIM),
+    readAwardsCached(base44),
+  ]);
+  const raw = await base44.entities.Ballot.filter({ namespace: SIM }, { limit: 3000 });
+  const ballots = Array.isArray(raw) ? raw : raw?.items || [];
+
+  const voters = new Map();
+  for (const ballot of ballots) {
+    if (ballot.status !== "submitted") continue;
+    const who = ballot.browser_key || ballot.id;
+    for (const pick of ballot.picks || []) {
+      if (!pick?.award_id) continue;
+      if (!voters.has(pick.award_id)) voters.set(pick.award_id, new Set());
+      voters.get(pick.award_id).add(who);
+    }
+  }
+
+  const questions = showLineup(awards)
+    .filter((award) => voters.has(award.uid))
+    .map((award) => ({
+      uid: award.uid,
+      question: award.question,
+      voters: voters.get(award.uid).size,
+    }));
+
+  const expected = new Set(people.map((row) => row.browser_key).filter(Boolean)).size;
+  const complete = questions.filter((item) => item.voters === expected).length;
+  const row = run || {};
+  const failed = Number(row.votes_fail) || 0;
+  const rateLimited = Number(row.rate_limited) || 0;
+
+  return {
+    ok: true,
+    expected,
+    questions,
+    answered: questions.length,
+    complete,
+    ballots: ballots.length,
+    savedVotes: questions.reduce((sum, item) => sum + item.voters, 0),
+    server: {
+      attempts: Number(row.attempts) || 0,
+      votesOk: Number(row.votes_ok) || 0,
+      votesFail: failed,
+      rateLimited,
+      errors: Number(row.errors) || 0,
+      duplicates: Number(row.dup_attempts) || 0,
+    },
+    limits: LIMIT_LABELS.map(([key, label]) => ({
+      key,
+      label,
+      count: Number(row[key]) || 0,
+    })).filter((item) => item.count > 0),
+    // Passed only when every question the room answered holds a saved ballot from
+    // every guest, and nothing was refused or failed along the way.
+    pass: questions.length > 0 && complete === questions.length && failed === 0 && rateLimited === 0,
+  };
+}
+
 async function runLoadAction(base44, action) {
   if (action === "status") return loadStatus(base44);
+  if (action === "verify") return verifyTest(base44);
   if (!LOAD_ACTIONS.includes(action)) return { ok: false, reason: "bad_action" };
   // The gate is checked on the server, so a page left open cannot keep running
   // once the host has switched the simulation off.
   const run = await readRunFresh(base44);
   if (!run?.sim_enabled) return { ok: false, reason: "disabled" };
+  // A run's numbers belong to that run, so starting one clears the row first.
+  if (action === "start_live") await resetRunCounters(base44, run.id);
   const result = await applyHostAction(
     base44,
     action,
@@ -350,6 +441,7 @@ async function runLoadAction(base44, action) {
     SIM,
   );
   loadStatusCache = { at: 0, value: null };
+  diagCache = { at: 0, value: null };
   return result;
 }
 

@@ -32,8 +32,11 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
   const stats = {
     joinOk: 0,
     joinFail: 0,
+    voteAttempts: 0,
     votesOk: 0,
     votesFail: 0,
+    votesRefused: 0,
+    cancelled: 0,
     rateLimited: 0,
     errors: 0,
     polls: 0,
@@ -43,6 +46,11 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
     joinMs: [],
     voteMs: [],
     pollMs: [],
+    // Why the server said no, and one line per failed request, so a run explains
+    // itself instead of only counting what went wrong.
+    reasons: {},
+    failures: [],
+    verify: null,
   };
 
   const guests = Array.from({ length: count }, (_, index) => ({
@@ -54,6 +62,7 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
   }));
 
   let stopped = false;
+  let stoppedEarly = false;
   let finished = false;
   let stage = "Starting…";
   let round = 0;
@@ -76,10 +85,17 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
       sent: guests.reduce((sum, guest) => sum + guest.voted.size, 0),
       joinOk: stats.joinOk,
       joinFail: stats.joinFail,
+      voteAttempts: stats.voteAttempts,
       votesOk: stats.votesOk,
       votesFail: stats.votesFail,
+      votesRefused: stats.votesRefused,
+      cancelled: stats.cancelled,
       rateLimited: stats.rateLimited,
       errors: stats.errors,
+      reasons: stats.reasons,
+      failures: stats.failures.slice(-12),
+      verify: stats.verify,
+      endedEarly: stoppedEarly,
       polls: stats.polls,
       pollFail: stats.pollFail,
       dupSent: stats.dupSent,
@@ -101,8 +117,27 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
   }, 300);
 
   function note(error) {
+    // A request the run itself cancelled is not a server failure.
+    if (stopped) {
+      stats.cancelled += 1;
+      return;
+    }
     if (Number(error?.status) === 429) stats.rateLimited += 1;
     else stats.errors += 1;
+  }
+
+  const messageOf = (error) =>
+    String(error?.message || error?.data?.message || "request failed").slice(0, 160);
+
+  /** One line per failed request: what it was, what came back, how long it took. */
+  function recordFailure(op, status, reason, ms) {
+    stats.failures.push({
+      op,
+      status: Number(status) || 0,
+      reason: String(reason || "unknown").slice(0, 120),
+      ms: Number(ms) || 0,
+    });
+    if (stats.failures.length > 40) stats.failures.shift();
   }
 
   async function timed(work) {
@@ -124,9 +159,12 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
     return result;
   }
 
-  function finish(reason) {
+  function finish(reason, early = false) {
     if (stopped) return;
     if (reason) stage = reason;
+    // A run that was stopped did not finish its questions: the panel says so,
+    // instead of counting the requests it cancelled as failures.
+    stoppedEarly = stoppedEarly || early;
     finished = true;
     stopped = true;
     clearInterval(ticker);
@@ -190,11 +228,30 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
     const nominee = award.nominees[Math.floor(Math.random() * award.nominees.length)];
     if (!nominee) return;
     const picks = [{ award_id: award.uid, nominee_id: nominee.id }];
+    stats.voteAttempts += 1;
     const result = await timed(() => api.vote({ data: { browser_key: guest.key, picks, event: "test" } }));
 
-    if (!result.ok || !result.value?.ok) {
+    // The request never reached an answer: cancelled by the run, or a real failure.
+    if (!result.ok) {
       stats.votesFail += 1;
-      if (!result.ok) note(result.error);
+      if (stopped) {
+        stats.cancelled += 1;
+      } else {
+        note(result.error);
+        recordFailure("vote", result.error?.status, messageOf(result.error), result.ms);
+      }
+      mark();
+      return;
+    }
+
+    // The server answered and said no. That is a refusal with a reason, not an
+    // error, and it is reported as what it is.
+    if (!result.value?.ok) {
+      stats.votesFail += 1;
+      stats.votesRefused += 1;
+      const reason = result.value?.reason || "unknown";
+      stats.reasons[reason] = (stats.reasons[reason] || 0) + 1;
+      recordFailure("vote", result.value?.status, reason, result.ms);
       mark();
       return;
     }
@@ -207,11 +264,19 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
     // tap looks slow. The server must merge it and count the vote once.
     if (index % 5 === 0) {
       stats.dupSent += 1;
+      stats.voteAttempts += 1;
       const again = await timed(() =>
         api.vote({ data: { browser_key: guest.key, picks, event: "test" } }),
       );
       if (again.ok && again.value?.ok) stats.dupOk += 1;
-      else if (!again.ok) note(again.error);
+      else if (!again.ok) {
+        note(again.error);
+        recordFailure("vote (repeat)", again.error?.status, messageOf(again.error), again.ms);
+      } else {
+        stats.reasons[again.value?.reason || "unknown"] =
+          (stats.reasons[again.value?.reason || "unknown"] || 0) + 1;
+        recordFailure("vote (repeat)", again.value?.status, again.value?.reason, again.ms);
+      }
     }
     mark();
   }
@@ -282,16 +347,52 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
 
       stage = "Closing and tallying…";
       mark();
-      await call({ data: { action: "close_voting" } });
-      await sleep(1200);
+      const closed = await timed(() => call({ data: { action: "close_voting" } }));
+      if (!closed.ok) {
+        recordFailure("close_voting", closed.error?.status, messageOf(closed.error), closed.ms);
+        finish("Closing the question failed — see the failures below.");
+        return;
+      }
+      if (closed.value?.ok === false) {
+        recordFailure("close_voting", 0, closed.value.reason, closed.ms);
+        finish(`Closing the question was refused (${closed.value.reason}).`);
+        return;
+      }
+      // A question is given room to breathe: the app allows only so many writes a
+      // minute, and the tally of one question is three of them.
+      await sleep(2000);
       if (stopped) return;
-      await call({ data: { action: "next" } });
-      await sleep(600);
+      const moved = await timed(() => call({ data: { action: "next" } }));
+      if (!moved.ok || moved.value?.ok === false) {
+        recordFailure(
+          "next",
+          moved.error?.status,
+          moved.ok ? moved.value?.reason : messageOf(moved.error),
+          moved.ms,
+        );
+        finish("Moving to the next question failed — see the failures below.");
+        return;
+      }
+      await sleep(1200);
     }
 
     if (stopped) return;
+
+    // The run is only called complete once the saved ballots agree with it.
+    stage = "Checking the saved ballots…";
+    mark();
+    try {
+      stats.verify = await call({ data: { action: "verify" } });
+    } catch (error) {
+      recordFailure("verify", error?.status, messageOf(error), 0);
+    }
+
     await call({ data: { action: "end" } }).catch(() => {});
-    finish("Run complete.");
+    finish(
+      stats.verify?.pass
+        ? "Run complete — every vote is saved."
+        : "Run complete. Check the saved ballots below.",
+    );
   }
 
   async function start() {
@@ -302,7 +403,7 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
       }
       try {
         const now = await readStatus();
-        if (now && now.enabled === false) finish("Stopped by the host.");
+        if (now && now.enabled === false) finish("Stopped by the host.", true);
       } catch {
         // the next check tries again
       }
@@ -312,8 +413,9 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
 
     try {
       await orchestrate();
-    } catch {
-      finish("The run stopped early.");
+    } catch (error) {
+      recordFailure("run", error?.status, messageOf(error), 0);
+      finish("The run stopped early — see the failures below.", true);
     } finally {
       clearInterval(watchdog);
       // Every loop reads the flag, so they end within a second or two.
@@ -326,7 +428,7 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
   }
 
   function stop() {
-    finish("Stopped.");
+    finish("Stopped.", true);
   }
 
   return { start, stop, snapshot };

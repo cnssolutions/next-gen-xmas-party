@@ -1,15 +1,16 @@
 /**
- * The running numbers of one simulation. Everything here comes from the browser
- * that is driving the guests, except the server block, which is the test event's
- * own count of what it actually received.
+ * The running numbers of one simulation.
+ *
+ * The counters are what this tab saw. The verification block is what the server
+ * found on the table when the run ended — the saved ballots themselves — and that
+ * is the only thing that decides whether the test passed.
  */
-export default function RunProgress({ snap, server }) {
+export default function RunProgress({ snap }) {
   const count = snap?.count || 0;
   const joined = snap?.joined || 0;
-  const sent = snap?.sent || 0;
-  const counted = typeof server?.uniqueVotes === "number" ? server.uniqueVotes : null;
-  const repeats = server?.run?.duplicates || 0;
-  const doubleCounted = counted !== null && sent > 0 && counted > sent;
+  const verify = snap?.verify || null;
+  const reasons = Object.entries(snap?.reasons || {});
+  const failures = snap?.failures || [];
 
   return (
     <div className="space-y-4">
@@ -48,27 +49,25 @@ export default function RunProgress({ snap, server }) {
       </div>
 
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <Stat label="Votes sent" value={sent} />
-        <Stat label="Votes confirmed" value={snap?.votesOk ?? 0} tone="good" />
+        <Stat label="Votes sent" value={snap?.voteAttempts ?? 0} />
+        <Stat label="Confirmed saved" value={snap?.votesOk ?? 0} tone="good" />
         <Stat
-          label="Votes failed"
-          value={snap?.votesFail ?? 0}
-          tone={snap?.votesFail ? "bad" : ""}
+          label="Refused"
+          value={snap?.votesRefused ?? 0}
+          tone={snap?.votesRefused ? "warn" : ""}
         />
         <Stat
-          label="Rate-limit errors"
-          value={snap?.rateLimited ?? 0}
-          tone={snap?.rateLimited ? "warn" : ""}
+          label="Failed"
+          value={snap?.errors ?? 0}
+          tone={snap?.errors ? "bad" : ""}
+          hint={snap?.cancelled ? `${snap.cancelled} cancelled at stop` : ""}
         />
         <Stat
           label="Average vote"
           value={snap?.votesOk ? `${snap.avgVoteMs} ms` : "—"}
           hint={snap?.votesOk ? `p95 ${snap.p95VoteMs} ms` : ""}
         />
-        <Stat
-          label="Slowest vote"
-          value={snap?.votesOk ? `${snap.maxVoteMs} ms` : "—"}
-        />
+        <Stat label="Slowest vote" value={snap?.votesOk ? `${snap.maxVoteMs} ms` : "—"} />
         <Stat
           label="Join failures"
           value={snap?.joinFail ?? 0}
@@ -82,30 +81,166 @@ export default function RunProgress({ snap, server }) {
         />
       </div>
 
+      {reasons.length ? (
+        <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
+          <p className="text-[10px] uppercase tracking-[0.16em] text-white/35">
+            Why the server said no
+          </p>
+          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-white/50">
+            {reasons.map(([reason, times]) => (
+              <span key={reason}>
+                {reasonLabel(reason)}: {times}
+              </span>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
       <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
         <p className="text-[10px] uppercase tracking-[0.16em] text-white/35">Duplicate votes</p>
         <div className="mt-2 flex flex-wrap gap-4 text-[11px] text-white/50">
           <span>Double taps sent: {snap?.dupSent ?? 0}</span>
-          <span>Merged by the server: {repeats}</span>
-          {counted !== null ? <span>Counted votes: {counted}</span> : null}
+          <span>Merged by the server: {verify?.server?.duplicates ?? snap?.dupOk ?? 0}</span>
         </div>
-        {counted !== null ? (
-          <p className={`mt-1.5 text-[11px] ${doubleCounted ? "text-red-300" : "text-emerald-300/80"}`}>
-            {doubleCounted
-              ? `${counted - sent} vote(s) were counted twice.`
-              : "No vote was counted twice."}
-          </p>
-        ) : null}
       </div>
 
-      {snap?.errors ? (
-        <p className="text-[11px] text-amber-300/80">
-          {snap.errors} request(s) failed for a reason other than the app's limit.
-        </p>
+      <VerifyBlock verify={verify} finished={!!snap?.finished} />
+
+      {failures.length ? (
+        <div className="rounded-xl border border-red-400/20 bg-red-400/[0.06] p-3" data-testid="loadtest-failures">
+          <p className="text-[10px] uppercase tracking-[0.16em] text-red-200/70">
+            Failed requests (most recent last)
+          </p>
+          <ul className="mt-2 space-y-1">
+            {failures.map((item, index) => (
+              <li
+                key={`${item.op}-${index}`}
+                className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-red-100/70"
+              >
+                <span>{item.op}</span>
+                <span className="text-white/40">
+                  {item.status ? `HTTP ${item.status}` : "no status"} · {item.reason} · {item.ms} ms
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
       ) : null}
     </div>
   );
 }
+
+/**
+ * The run checked against the saved ballots. A run only passes when every
+ * question the room answered holds a saved ballot from every guest.
+ */
+function VerifyBlock({ verify, finished }) {
+  if (!verify) {
+    return (
+      <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
+        <p className="text-[10px] uppercase tracking-[0.16em] text-white/35">
+          Verified against saved ballots
+        </p>
+        <p className="mt-1.5 text-[11px] text-white/35">
+          {finished
+            ? "No check was returned — press Start to run again."
+            : "The saved ballots are counted when the run ends."}
+        </p>
+      </div>
+    );
+  }
+
+  const missing = verify.questions.filter((item) => item.voters !== verify.expected);
+
+  return (
+    <div
+      className={`rounded-xl border p-3 ${
+        verify.pass ? "border-emerald-400/30 bg-emerald-400/[0.07]" : "border-amber-400/30 bg-amber-400/[0.07]"
+      }`}
+      data-testid="loadtest-verify"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-[10px] uppercase tracking-[0.16em] text-white/40">
+          Verified against saved ballots
+        </p>
+        <span
+          className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.14em] ${
+            verify.pass ? "bg-emerald-400/20 text-emerald-200" : "bg-amber-400/20 text-amber-200"
+          }`}
+        >
+          {verify.pass ? "Passed" : "Needs attention"}
+        </span>
+      </div>
+
+      <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-[11px] text-white/50">
+        <span>
+          Saved ballots: <span className="text-[#f7efdd]">{verify.ballots}</span>
+        </span>
+        <span>
+          Questions answered: <span className="text-[#f7efdd]">{verify.answered}</span>
+        </span>
+        <span>
+          Guests expected per question: <span className="text-[#f7efdd]">{verify.expected}</span>
+        </span>
+        <span>
+          Server vote submissions: <span className="text-[#f7efdd]">{verify.server.attempts}</span>
+        </span>
+        <span>
+          Rate-limit errors: <span className="text-[#f7efdd]">{verify.server.rateLimited}</span>
+        </span>
+      </div>
+
+      {verify.questions.length ? (
+        <ul className="mt-2 space-y-1">
+          {verify.questions.map((item) => (
+            <li key={item.uid} className="flex items-center justify-between gap-3 text-[11px]">
+              <span className="truncate text-white/50">{item.question}</span>
+              <span
+                className={`font-mono ${
+                  item.voters === verify.expected ? "text-emerald-300" : "text-amber-300"
+                }`}
+              >
+                {item.voters} / {verify.expected}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="mt-2 text-[11px] text-amber-200/80">
+          No ballot was saved for any question. Nothing was counted.
+        </p>
+      )}
+
+      {missing.length ? (
+        <p className="mt-2 text-[11px] text-amber-200/80">
+          {missing.length} question(s) are missing saved votes.
+        </p>
+      ) : null}
+
+      {verify.limits.length ? (
+        <ul className="mt-2 space-y-0.5">
+          {verify.limits.map((item) => (
+            <li key={item.key} className="flex items-center justify-between text-[11px] text-amber-300/90">
+              <span>{item.label} hit the limit</span>
+              <span className="font-mono">{item.count}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+const REASON_LABELS = {
+  closed: "voting was closed",
+  join: "guest not in the room",
+  empty: "nothing to record",
+  busy: "app at its rate limit",
+  server: "server error",
+  unknown: "no reason given",
+};
+
+const reasonLabel = (reason) => REASON_LABELS[reason] || reason;
 
 function Stat({ label, value, hint, tone = "" }) {
   const color =

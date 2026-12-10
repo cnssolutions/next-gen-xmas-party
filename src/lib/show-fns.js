@@ -148,7 +148,7 @@ let videosCache = { at: 0, value: null };
 function slot(map, ns) {
   let held = map.get(ns);
   if (!held) {
-    held = { at: 0, value: null };
+    held = { at: 0, value: null, promise: null };
     map.set(ns, held);
   }
   return held;
@@ -161,30 +161,65 @@ const peopleCaches = new Map();
 const resultsCaches = new Map();
 
 /**
- * A join or a vote makes the room's shared copy stale; a hundred of them at once
- * must not turn into a hundred reads. The shared copy is refreshed at most every
- * few seconds, which is faster than anyone can see.
+ * One read per burst.
+ *
+ * Fifty phones ask for the room at the same instant. Without this, fifty callers
+ * missed the same empty cache and became fifty database queries — which is what
+ * pushed the ballot list past the app's per-minute allowance during a load test.
+ * A caller that arrives while a read is already in the air now joins that read
+ * instead of starting a second one, so a burst costs one query however many
+ * phones are in it.
+ *
+ * A refusal is still recorded where it happened. When a copy exists it is served
+ * rather than failing the guest's request: a ballot list a few seconds old is
+ * still the room's truth, and the next read is the one that refreshes it.
  */
-const ROOM_REFRESH_MS = 3000;
+async function shared(map, ns, ttl, loader) {
+  const held = slot(map, ns);
+  if (held.value && Date.now() - held.at < ttl) return held.value;
+  if (held.promise) return held.promise;
+  held.promise = (async () => {
+    try {
+      const value = await loader();
+      held.value = value;
+      held.at = Date.now();
+      return value;
+    } catch (error) {
+      if (held.value) return held.value;
+      throw error;
+    } finally {
+      held.promise = null;
+    }
+  })();
+  return held.promise;
+}
 
-function expireSlot(held) {
-  if (Date.now() - held.at > ROOM_REFRESH_MS) {
-    held.at = 0;
-    held.value = null;
+/**
+ * A row this instance just wrote goes into the room's shared copy, so the copy
+ * stays exact without another read and no cache is thrown away mid-burst.
+ */
+function mergePeople(ns, row) {
+  if (!row) return;
+  const held = peopleCaches.get(ns);
+  if (!held?.value) return;
+  const key = row.browser_key || row.id;
+  held.value = [...held.value.filter((item) => (item.browser_key || item.id) !== key), row];
+  held.at = Date.now();
+}
+
+function mergeBallots(ns, entries) {
+  const held = ballotsCaches.get(ns);
+  if (!held?.value) return;
+  const byKey = new Map(held.value.map((row) => [row.browser_key || row.id, row]));
+  for (const entry of entries) {
+    byKey.set(entry.key, {
+      ...(byKey.get(entry.key) || { browser_key: entry.key }),
+      picks: [...entry.picks].map(([award_id, nominee_id]) => ({ award_id, nominee_id })),
+      status: entry.status,
+    });
   }
-}
-
-/** Drops a cache outright, for the moment the table behind it has just changed. */
-function clearSlot(map, ns) {
-  const held = map.get(ns);
-  if (!held) return;
-  held.at = 0;
-  held.value = null;
-}
-
-function expireRoom(ns) {
-  expireSlot(slot(peopleCaches, ns));
-  expireSlot(slot(publicCaches, ns));
+  held.value = [...byKey.values()];
+  held.at = Date.now();
 }
 
 function forgetCaches() {
@@ -216,12 +251,7 @@ async function readResultsCached(base44, ns = "live") {
 }
 
 async function readStateCached(base44, ns = "live") {
-  const held = slot(stateCaches, ns);
-  if (held.value && Date.now() - held.at < STATE_TTL) return held.value;
-  const record = await readState(base44, ns);
-  held.at = Date.now();
-  held.value = record;
-  return record;
+  return shared(stateCaches, ns, STATE_TTL, () => readState(base44, ns));
 }
 
 async function readLineup(base44) {
@@ -244,9 +274,7 @@ async function readSettingsCached(base44) {
  * guest's vote is counted once however many times it was sent.
  */
 async function readBallotsCached(base44, ns = "live") {
-  const held = slot(ballotsCaches, ns);
-  let list = held.value;
-  if (!list || Date.now() - held.at >= BALLOTS_TTL) {
+  const list = await shared(ballotsCaches, ns, BALLOTS_TTL, async () => {
     const raw = await track(ns, "ballots", () => listAll(base44, "Ballot", scopeOf(ns), 3000));
     const byDevice = new Map();
     for (const row of raw) {
@@ -257,10 +285,8 @@ async function readBallotsCached(base44, ns = "live") {
         byDevice.set(key, row);
       }
     }
-    list = [...byDevice.values()];
-    held.at = Date.now();
-    held.value = list;
-  }
+    return [...byDevice.values()];
+  });
 
   // A vote accepted a moment ago is already this guest's vote and already counts:
   // what the phone sees and what the tally counts are the same list.
@@ -280,12 +306,9 @@ async function readBallotsCached(base44, ns = "live") {
 
 /** The room's devices, same idea: one read serves the host, the screen and the guests. */
 async function readPeopleCached(base44, ns = "live") {
-  const held = slot(peopleCaches, ns);
-  if (held.value && Date.now() - held.at < PEOPLE_TTL) return held.value;
-  const list = await track(ns, "people", () => listAll(base44, "Participant", scopeOf(ns), 500));
-  held.at = Date.now();
-  held.value = list;
-  return list;
+  return shared(peopleCaches, ns, PEOPLE_TTL, () =>
+    track(ns, "people", () => listAll(base44, "Participant", scopeOf(ns), 500)),
+  );
 }
 
 /** Stage artwork and templates are edited in Admin, never during a show. */
@@ -427,27 +450,32 @@ async function flushBeats(base44, force = false) {
  * The app allows a fixed number of database writes per minute, and 75 phones
  * tapping in the same few seconds is more than that allowance: one write per tap
  * would mean guests being refused at exactly the moment they are voting. Each
- * vote is accepted at once, held here for a couple of seconds, and written with
- * one bulk call, so the room's taps can never outrun the allowance. The vote a
- * guest sees is the vote the tally counts, because both read the buffer.
+ * burst is gathered for a few hundred milliseconds and written with one bulk
+ * call, so the room's taps can never outrun the allowance — and the reply to each
+ * tap waits for that write, so a vote is never reported as counted before it is
+ * actually on the table.
  */
 const voteBuffer = new Map();
 const ballotIds = new Map();
-let voteFlushAt = 0;
-// One bulk write per event every three seconds: 20 a minute, comfortably inside
-// the app's own write allowance even with a full room voting at once.
-const VOTE_FLUSH_MS = 3000;
+// How long a burst of taps is gathered before it is written: long enough that a
+// room voting together costs one bulk call, short enough that nobody waits.
+const VOTE_COALESCE_MS = 300;
 const VOTE_BATCH_MAX = 400;
+let voteDrain = null;
+let voteGatherAt = 0;
 
 const voteId = (ns, key) => `${ns}:${key}`;
 
 function bufferVote(ns, key, picks, status) {
   const id = voteId(ns, key);
-  const held = voteBuffer.get(id) || { ns, key, picks: new Map(), status, at: Date.now() };
+  const held = voteBuffer.get(id) || { ns, key, picks: new Map(), status, waiters: [] };
   for (const pick of picks) held.picks.set(pick.award_id, pick.nominee_id);
   held.status = status;
-  held.at = Date.now();
+  // Settles only when this vote has been written, so the caller can tell a saved
+  // vote from one that is merely waiting.
+  const saved = new Promise((resolve, reject) => held.waiters.push({ resolve, reject }));
   voteBuffer.set(id, held);
+  return saved;
 }
 
 /** Votes accepted but not yet written, for the event being read. */
@@ -462,6 +490,9 @@ function forgetVotes(ns) {
     if (!ns || entry.ns === ns) {
       voteBuffer.delete(id);
       ballotIds.delete(id);
+      // Anyone waiting on a vote that is being thrown away is told so, rather
+      // than left waiting for a write that will never happen.
+      entry.waiters.splice(0).forEach((waiter) => waiter.reject(new Error("Vote discarded")));
     }
   }
 }
@@ -471,14 +502,32 @@ function forgetVotes(ns) {
  * puts them back, so nothing a guest was told was saved is ever silently lost.
  */
 async function flushVotes(base44, force = false) {
+  // A drain already running is shared: its loop keeps taking whatever is waiting,
+  // so a tap that lands while a write is in the air is written by the same drain.
+  if (voteDrain) return voteDrain;
   if (!voteBuffer.size) return;
-  const now = Date.now();
-  if (!force && now - voteFlushAt < VOTE_FLUSH_MS) return;
-  voteFlushAt = now;
+  // The first tap of a burst opens the gathering window; the rest of the room
+  // lands inside it, so a question costs one write however many guests answer.
+  const due = voteGatherAt || Date.now() + VOTE_COALESCE_MS;
+  const wait = force ? 0 : Math.max(0, due - Date.now());
+  voteGatherAt = Date.now() + VOTE_COALESCE_MS;
+  voteDrain = (async () => {
+    try {
+      if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+      while (voteBuffer.size) {
+        const batch = [...voteBuffer.entries()].slice(0, VOTE_BATCH_MAX);
+        batch.forEach(([id]) => voteBuffer.delete(id));
+        await writeVotes(base44, batch);
+      }
+    } finally {
+      voteDrain = null;
+    }
+  })();
+  return voteDrain;
+}
 
-  const batch = [...voteBuffer.entries()].slice(0, VOTE_BATCH_MAX);
-  batch.forEach(([id]) => voteBuffer.delete(id));
-
+/** One bulk call per event. A failure puts the votes back and fails their callers. */
+async function writeVotes(base44, batch) {
   const groups = new Map();
   for (const [, entry] of batch) {
     if (!groups.has(entry.ns)) groups.set(entry.ns, []);
@@ -524,15 +573,20 @@ async function flushVotes(base44, force = false) {
         }
       }
 
-      // The room's copy now holds these votes; the next read sees them.
-      clearSlot(ballotsCaches, ns);
+      // The room's shared copy now holds these votes, so no re-read is needed.
+      mergeBallots(ns, entries);
     }
   } catch (error) {
     for (const [, entry] of batch) {
       const id = voteId(entry.ns, entry.key);
       if (!voteBuffer.has(id)) voteBuffer.set(id, entry);
+      entry.waiters.splice(0).forEach((waiter) => waiter.reject(error));
     }
     throw error;
+  }
+
+  for (const [, entry] of batch) {
+    entry.waiters.splice(0).forEach((waiter) => waiter.resolve(entry.status));
   }
 }
 
@@ -580,48 +634,43 @@ export const getCeremonyBundle = createServerFn({ method: "GET" }).handler(async
  * the music stays in sync.
  */
 export const getShowState = createServerFn({ method: "GET" }).handler(async ({ context }) => {
-  const held = slot(publicCaches, "live");
-  if (held.value && Date.now() - held.at < PUBLIC_TTL) {
-    return { ...held.value, serverNow: Date.now() };
-  }
-
   const base44 = context.getBase44().asServiceRole;
-  const [record, people, settings] = await Promise.all([
-    readStateCached(base44),
-    readPeopleCached(base44),
-    readSettingsCached(base44),
-  ]);
-  const pub = effectiveState(toPublicState(record), settings);
-  const presence = readPresence(people);
+  const value = await shared(publicCaches, "live", PUBLIC_TTL, async () => {
+    const [record, people, settings] = await Promise.all([
+      readStateCached(base44),
+      readPeopleCached(base44),
+      readSettingsCached(base44),
+    ]);
+    const pub = effectiveState(toPublicState(record), settings);
+    const presence = readPresence(people);
 
-  // How the room is doing on the question on air, so the big screen can show
-  // "12 / 50 voted" instead of nothing at all.
-  let votes = 0;
-  if (pub.votingStatus !== "waiting") {
-    const ballots = await readBallotsCached(base44);
-    votes =
-      pub.votingMode === "pre"
-        ? ballots.filter((ballot) => ballot.status === "submitted").length
-        : ballots.filter((ballot) =>
-            (ballot.picks || []).some((pick) => pick.award_id === pub.currentAwardUid),
-          ).length;
-  }
+    // How the room is doing on the question on air, so the big screen can show
+    // "12 / 50 voted" instead of nothing at all.
+    let votes = 0;
+    if (pub.votingStatus !== "waiting") {
+      const ballots = await readBallotsCached(base44);
+      votes =
+        pub.votingMode === "pre"
+          ? ballots.filter((ballot) => ballot.status === "submitted").length
+          : ballots.filter((ballot) =>
+              (ballot.picks || []).some((pick) => pick.award_id === pub.currentAwardUid),
+            ).length;
+    }
 
-  const value = {
-    state: pub,
-    presence: {
-      active: presence.active,
-      total: presence.total,
-      recent: pub.welcomeMessages ? presence.recent : [],
-    },
-    participants: presence.active,
-    recentJoins: pub.welcomeMessages ? presence.recent : [],
-    votes,
-    voters: presence.active,
-    votingClosesAt: closesAtFor(pub, settings),
-  };
-  held.at = Date.now();
-  held.value = value;
+    return {
+      state: pub,
+      presence: {
+        active: presence.active,
+        total: presence.total,
+        recent: pub.welcomeMessages ? presence.recent : [],
+      },
+      participants: presence.active,
+      recentJoins: pub.welcomeMessages ? presence.recent : [],
+      votes,
+      voters: presence.active,
+      votingClosesAt: closesAtFor(pub, settings),
+    };
+  });
   return { ...value, serverNow: Date.now() };
 });
 
@@ -653,7 +702,9 @@ async function findParticipant(base44, browserKey, ns, hint) {
   if (!hint) return null;
   const memo = joinMemo.get(browserKey);
   if (memo && memo.ns === ns && Date.now() - memo.at < JOIN_MEMO_MS) return memo.row;
-  const mine = await listAll(base44, "Participant", { ...scopeOf(ns), browser_key: browserKey }, 3);
+  const mine = await track(ns, "people", () =>
+    listAll(base44, "Participant", { ...scopeOf(ns), browser_key: browserKey }, 3),
+  );
   if (mine[0]) rememberJoin(mine[0], ns);
   return mine[0] || null;
 }
@@ -762,8 +813,9 @@ export const joinEvent = createServerFn({ method: "POST" })
           display_name: data.display_name,
           last_seen: now,
         }).catch(() => null);
-        rememberJoin({ ...memo.row, ...(updated || {}), display_name: data.display_name }, ns);
-        expireRoom(ns);
+        const merged = { ...memo.row, ...(updated || {}), display_name: data.display_name };
+        rememberJoin(merged, ns);
+        mergePeople(ns, merged);
         bump(ns, "joins");
         return {
           ok: true,
@@ -788,7 +840,7 @@ export const joinEvent = createServerFn({ method: "POST" })
         }),
       );
       rememberJoin(created, ns);
-      expireRoom(ns);
+      mergePeople(ns, created);
       bump(ns, "joins");
       return {
         ok: true,
@@ -821,8 +873,9 @@ export const renameGuest = createServerFn({ method: "POST" })
       display_name: name,
       last_seen: new Date().toISOString(),
     });
-    rememberJoin({ ...row, display_name: name }, ns);
-    expireRoom(ns);
+    const renamed = { ...row, display_name: name };
+    rememberJoin(renamed, ns);
+    mergePeople(ns, renamed);
     return { ok: true, context: await buildGuestContext(base44, data.browser_key, ns, true, true) };
   });
 
@@ -960,18 +1013,27 @@ export const submitBallot = createServerFn({ method: "POST" })
     const picks = [...merged].map(([award_id, nominee_id]) => ({ award_id, nominee_id }));
     const status = pub.votingMode === "live" ? "submitted" : data.final ? "submitted" : "draft";
 
-    // Accepted at once, written with the room's next batch: one bulk call covers
-    // every phone that tapped in the same couple of seconds.
-    bufferVote(ns, data.browser_key, picks, status);
-    await flushVotes(base44).catch(() => {});
-    expireRoom(ns);
+    // The tap joins the room's next batch, and this reply waits for that write:
+    // "confirmed" therefore means the vote is on the table, not in memory.
+    const saved = bufferVote(ns, data.browser_key, picks, status);
+    // Marked as handled before the write is attempted: a failed write rejects the
+    // vote, and the catch below turns that into a plain answer for the guest.
+    saved.catch(() => {});
+    await flushVotes(base44);
+    await saved;
 
     noteVote(ns, Date.now() - startedAt, true);
-    return { ok: true, count: picks.length, status };
+    return { ok: true, count: picks.length, status, saved: true };
     } catch (error) {
       noteError(ns, error);
       noteVote(ns, Date.now() - startedAt, false);
-      throw error;
+      // The guest is told what actually happened, with the status the server saw,
+      // instead of an opaque failure the panel could only count.
+      return {
+        ok: false,
+        reason: Number(error?.status) === 429 ? "busy" : "server",
+        status: Number(error?.status) || 0,
+      };
     }
   });
 
@@ -1183,14 +1245,16 @@ export const applyHostAction = (async (base44, action, value, ns = "live") => {
         if (current.votingMode === "live") {
           const award = lineup.find((item) => item.uid === current.currentAwardUid) || lineup[current.index];
           if (!award) return { ok: false, reason: "no_awards" };
-          // Every tap the room made is written before it is counted.
-          await flushVotes(base44, true).catch(() => {});
-          clearSlot(ballotsCaches, ns);
+          // Every tap the room made is written before it is counted. If that write
+          // still fails the votes stay in the buffer, and the tally below reads the
+          // buffer too — so closing never discards a valid submission.
+          await flushVotes(base44, true).catch((error) => noteError(ns, error));
           const counts = await countPicks(base44, false, ns);
           const snapshotId = newId();
           const rowsOut = resultRows([award], counts, snapshotId, ns);
           await base44.entities.AwardResult.deleteMany({ ...scopeOf(ns), award_id: award.uid });
           await base44.entities.AwardResult.bulkCreate(rowsOut);
+          await flushVotes(base44, true).catch((error) => noteError(ns, error));
           Object.assign(patch, {
             voting_status: "closed",
             phase: "results",
@@ -1203,8 +1267,7 @@ export const applyHostAction = (async (base44, action, value, ns = "live") => {
           });
           message = "Voting closed. Results are revealing.";
         } else {
-          await flushVotes(base44, true).catch(() => {});
-          clearSlot(ballotsCaches, ns);
+          await flushVotes(base44, true).catch((error) => noteError(ns, error));
           const counts = await countPicks(base44, true, ns);
           const snapshotId = newId();
           const rowsOut = resultRows(lineup, counts, snapshotId, ns);
