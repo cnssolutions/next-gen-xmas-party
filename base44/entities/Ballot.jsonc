@@ -6,6 +6,19 @@
       "type": "string",
       "description": "Anonymous ballot id kept in the guest browser"
     },
+    "run_id": {
+      "type": "string",
+      "description": "Durable event generation; isolates retries and verification between runs"
+    },
+    "ledger_key": {
+      "type": "string",
+      "description": "Stable run/device idempotency key owned by the event coordinator"
+    },
+    "revision": {
+      "type": "number",
+      "default": 0,
+      "description": "Monotonic full-ballot revision written by the single durable coordinator"
+    },
     "status": {
       "type": "string",
       "enum": [
