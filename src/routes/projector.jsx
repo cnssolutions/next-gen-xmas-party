@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { base44 } from "@/api/base44Client";
 import ShowEngine from "@/components/projector/ShowEngine";
-import ProjectorMusic from "@/components/music/ProjectorMusic";
 import { normalizeSettings } from "@/lib/eventSettings";
 import { getCeremonyBundle } from "@/lib/show-fns";
 
@@ -56,7 +55,6 @@ function ProjectorPage() {
       <div style={{ width: "min(100vw, 177.7778vh)", height: "min(56.25vw, 100vh)" }}>
         <ShowEngine bundle={bundle} settings={settings} start={start} />
       </div>
-      <ProjectorMusic />
     </div>
   );
 }

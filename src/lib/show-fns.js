@@ -62,6 +62,7 @@ const STATE_DEFAULTS = {
   phase_offset_ms: 0,
   music_muted: false,
   music_paused: false,
+  music_stopped: false,
   music_paused_at: 0,
   music_shift_ms: 0,
   snapshot_id: "",
@@ -91,6 +92,7 @@ function toPublicState(record) {
     snapshotId: s.snapshot_id || "",
     musicMuted: !!s.music_muted,
     musicPaused: !!s.music_paused,
+    musicStopped: !!s.music_stopped,
     musicPausedAt: Number(s.music_paused_at) || 0,
     musicShiftMs: Number(s.music_shift_ms) || 0,
   };
@@ -756,6 +758,8 @@ export const hostAction = createServerFn({ method: "POST" })
         "set_welcome_messages",
         "set_music_muted",
         "set_music_paused",
+        "set_music_playing",
+        "set_music_stopped",
         "clear_event",
       ]),
       value: z.union([z.boolean(), z.string(), z.number()]).optional(),
@@ -962,6 +966,7 @@ export const applyHostAction = (async (base44, action, value) => {
         // Pause freezes the shared music clock, so every screen stops on the
         // same second and resumes from it, however long the pause lasts.
         if (value === true) {
+          patch.music_stopped = false;
           if (!state.music_paused) {
             patch.music_paused = true;
             patch.music_paused_at = now;
@@ -976,6 +981,28 @@ export const applyHostAction = (async (base44, action, value) => {
           }
           message = "Music resumed for everyone.";
         }
+        break;
+      }
+      case "set_music_playing": {
+        // Play resumes from wherever the room left off, and clears a stop.
+        if (state.music_paused) {
+          const held = Math.max(0, now - (Number(state.music_paused_at) || now));
+          patch.music_shift_ms = (Number(state.music_shift_ms) || 0) + held;
+        }
+        patch.music_paused = false;
+        patch.music_paused_at = 0;
+        patch.music_stopped = false;
+        message = "Music playing for everyone.";
+        break;
+      }
+      case "set_music_stopped": {
+        // Stop is saved like pause, but the room stays silent until it is played.
+        patch.music_stopped = value === true;
+        if (value === true) {
+          patch.music_paused = false;
+          patch.music_paused_at = 0;
+        }
+        message = value === true ? "Music stopped for everyone." : "Music playing for everyone.";
         break;
       }
       case "clear_event": {

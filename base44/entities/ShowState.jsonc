@@ -91,8 +91,12 @@
     },
     "music_paused": {
       "type": "boolean",
+      "default": false
+    },
+    "music_stopped": {
+      "type": "boolean",
       "default": false,
-      "description": "Host paused the playlist for every screen; the shared music clock is frozen"
+      "description": "Music stopped for every screen; it stays silent until it is played again"
     },
     "music_paused_at": {
       "type": "number",

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { ArrowDown, ArrowUp, Pause, Play, Square, Trash2, Upload } from "lucide-react";
+import { ArrowDown, ArrowUp, Trash2, Upload } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 import { RangeField, ToggleRow } from "@/components/admin/AdminFields";
 import { newId } from "@/lib/awards";
@@ -15,7 +15,6 @@ const icon =
 export default function PlaylistEditor({ draft, update }) {
   const inputRef = useRef(null);
   const [busy, setBusy] = useState(false);
-  const [state, setState] = useState(music.getState());
 
   const tracks = music.musicTracks(draft);
   const playlist =
@@ -24,9 +23,6 @@ export default function PlaylistEditor({ draft, update }) {
       : draft.bgm_url
         ? [{ id: "legacy", title: "Show music", url: draft.bgm_url }]
         : [];
-
-  // The editor drives the same synced stream the projector and guests hear.
-  useEffect(() => music.subscribe(setState), []);
 
   useEffect(() => {
     music.setVolume((Number(draft.bgm_volume) || 0) / 100);
@@ -166,41 +162,9 @@ export default function PlaylistEditor({ draft, update }) {
         </div>
       )}
 
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          onClick={() => {
-            music.configure(tracks, !!draft.playlist_shuffle).then(() => music.play());
-          }}
-          disabled={!playlist.length}
-          className={small}
-        >
-          <Play size={12} /> Play
-        </button>
-        <button
-          type="button"
-          onClick={() => music.pause()}
-          disabled={!playlist.length}
-          className={small}
-        >
-          <Pause size={12} /> Pause
-        </button>
-        <button
-          type="button"
-          onClick={() => music.stop()}
-          disabled={!playlist.length}
-          className={small}
-        >
-          <Square size={11} /> Stop
-        </button>
-        <span className="min-w-0 flex-1 truncate text-[11px] text-white/35">
-          {state.playing
-            ? `Playing · ${state.title || "playlist"}`
-            : state.blocked
-              ? "Tap anywhere for sound"
-              : "Paused"}
-        </span>
-      </div>
+      <p className="mt-3 text-[11px] text-white/35">
+        Play, pause and stop from the music control above. Every screen follows the saved state.
+      </p>
 
       <RangeField
         label="Music volume"

@@ -5,7 +5,7 @@ import { Image } from "@/components/ui/image";
 import { RangeField, SectionCard, SelectField, ToggleRow } from "@/components/admin/AdminFields";
 import HostBar from "@/components/admin/HostBar";
 import PlaylistEditor from "@/components/admin/PlaylistEditor";
-import MusicPauseButton from "@/components/admin/MusicPauseButton";
+import MasterMusicControl from "@/components/admin/MasterMusicControl";
 
 function NumField({ label, value, onChange, suffix = "s" }) {
   return (
@@ -147,8 +147,8 @@ export default function ShowSection({ draft, update, assets, summary, onChanged,
         </p>
       </SectionCard>
 
-      <SectionCard title="Sound" description="Plays on the projector only.">
-        <MusicPauseButton state={summary?.state} onChanged={onChanged} />
+      <SectionCard title="Sound" description="Saved here, obeyed by the projector and the welcome page.">
+        <MasterMusicControl state={summary?.state} onChanged={onChanged} />
         <PlaylistEditor draft={draft} update={update} />
         <UrlSlot
           label="Winner sound"

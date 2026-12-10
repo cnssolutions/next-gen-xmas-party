@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { getHostSummary, hostAction } from "@/lib/show-fns";
 import HostPreview from "@/components/host/HostPreview";
 import HostRemote from "@/components/host/HostRemote";
+import MasterMusicControl from "@/components/admin/MasterMusicControl";
 import { getEventSettings } from "@/lib/server-fns";
 import { failureText, withRetry } from "@/lib/retry";
 import { phaseElapsedMs } from "@/lib/showState";
@@ -188,8 +189,16 @@ export default function HostConsole() {
           <Chip label="Joined in total" value={String(counts.joined)} />
           <Chip
             label="Music"
-            value={state?.musicPaused ? "Paused" : state?.musicMuted ? "Muted" : "Playing"}
-            good={!state?.musicMuted && !state?.musicPaused}
+            value={
+              state?.musicStopped
+                ? "Stopped"
+                : state?.musicPaused
+                  ? "Paused"
+                  : state?.musicMuted
+                    ? "Muted"
+                    : "Playing"
+            }
+            good={!state?.musicMuted && !state?.musicPaused && !state?.musicStopped}
           />
         </section>
 
@@ -223,23 +232,7 @@ export default function HostConsole() {
             </button>
           ) : null}
 
-          <button
-            type="button"
-            onClick={() => run("set_music_muted", !state?.musicMuted)}
-            disabled={!!busy}
-            className={`${BTN} w-full ${state?.musicMuted ? GOLD : SOFT}`}
-          >
-            {state?.musicMuted ? "Unmute music" : "Mute music"}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => run("set_music_paused", !state?.musicPaused)}
-            disabled={!!busy}
-            className={`${BTN} mt-2 w-full ${state?.musicPaused ? GOLD : SOFT}`}
-          >
-            {state?.musicPaused ? "Resume music" : "Pause music"}
-          </button>
+          <MasterMusicControl state={state} onChanged={refresh} />
 
           <button
             type="button"

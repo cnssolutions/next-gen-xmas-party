@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useRouterState } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { Volume2, VolumeX } from "lucide-react";
 import { base44 } from "@/api/base44Client";
@@ -16,34 +17,46 @@ function playsHere() {
   return !phone && !tablet;
 }
 
+/** The two screens that carry sound: the welcome page and the projector. */
+function onStage(pathname) {
+  return pathname === "/" || pathname === "/projector";
+}
+
 /**
- * The projector's music. It is mounted on the projector page alone, so no other
- * screen loads an audio player, and it is removed when the projector closes.
+ * The room's music. It is mounted once for the whole app, so moving between the
+ * admin, the host and the projector never restarts or silences it: the saved
+ * play, pause, stop and mute in the event drive every screen.
  */
-export default function ProjectorMusic() {
-  const [allowed, setAllowed] = useState(false);
+export default function MusicPlayer() {
+  const [desktop, setDesktop] = useState(false);
+  const pathname = useRouterState({ select: (state) => state.location.pathname });
 
   useEffect(() => {
-    setAllowed(playsHere());
+    setDesktop(playsHere());
   }, []);
 
-  if (!allowed) return null;
+  if (!desktop || !onStage(pathname)) return null;
   return <MusicEngine />;
 }
 
 function MusicEngine() {
   const [settings, setSettings] = useState(null);
+  const [room, setRoom] = useState(null);
   const [state, setState] = useState(music.getState());
-  const [roomReady, setRoomReady] = useState(false);
   const serverTime = useServerFn(getServerTime);
   const loadShow = useServerFn(getShowState);
 
   useEffect(() => music.subscribe(setState), []);
 
-  // Closing or leaving the projector stops its music for good.
-  useEffect(() => () => music.release(), []);
+  // A mute chosen on this device outlives the page it was chosen on.
+  useEffect(() => {
+    music.restoreLocalMuted();
+  }, []);
 
-  // One clock for the projector, so the track position is never guessed.
+  // Leaving the stage goes quiet here; the saved room state brings it back.
+  useEffect(() => () => music.pause(), []);
+
+  // One clock for every screen, so the track position is never guessed.
   useEffect(() => {
     serverTime()
       .then((ms) => {
@@ -52,14 +65,24 @@ function MusicEngine() {
       .catch(() => {});
   }, [serverTime]);
 
-  // The host's mute and pause come from the shared show state, live.
+  // Play, pause, stop and mute come from the shared show state, live.
   useEffect(() => {
     let alive = true;
     let unsubscribe = () => {};
 
-    const apply = (muted, paused, pausedAt, shift) => {
-      music.setMuted(!!muted);
-      music.setRoomPause(!!paused, Number(pausedAt) || 0, Number(shift) || 0);
+    const apply = (s) => {
+      if (!alive || !s) return;
+      const next = {
+        muted: !!s.musicMuted,
+        paused: !!s.musicPaused,
+        pausedAt: Number(s.musicPausedAt) || 0,
+        shift: Number(s.musicShiftMs) || 0,
+        stopped: !!s.musicStopped,
+      };
+      music.setMuted(next.muted);
+      music.setRoomStopped(next.stopped);
+      music.setRoomPause(next.paused, next.pausedAt, next.shift);
+      setRoom(next);
     };
 
     loadShow()
@@ -68,44 +91,18 @@ function MusicEngine() {
         if (Number.isFinite(result.serverNow)) {
           music.setClockOffset(result.serverNow - Date.now());
         }
-        apply(
-          result.state.musicMuted,
-          result.state.musicPaused,
-          result.state.musicPausedAt,
-          result.state.musicShiftMs,
-        );
+        apply(result.state);
       })
-      .catch(() => {})
-      .finally(() => {
-        if (alive) setRoomReady(true);
-      });
-
-    loadShow()
-      .then((result) => {
-        if (!alive || !result) return;
-        if (Number.isFinite(result.serverNow)) {
-          music.setClockOffset(result.serverNow - Date.now());
-        }
-        if (result.state) apply(result.state);
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (alive) setRoomReady(true);
-      });
+      .catch(() => {});
 
     try {
       unsubscribe = base44.entities.ShowState.subscribe((event) => {
         if (!event?.data || event.type === "delete") return;
         if (event.data.key !== "live") return;
-        apply(
-          event.data.music_muted,
-          event.data.music_paused,
-          event.data.music_paused_at,
-          event.data.music_shift_ms,
-        );
+        apply(event.data);
       });
     } catch {
-      // the initial read still applies the host's mute and pause
+      // the loaded state still applies the room's play, pause and mute
     }
 
     return () => {
@@ -147,17 +144,18 @@ function MusicEngine() {
 
   useEffect(() => {
     if (!settings) return;
-    const list = music.musicTracks(settings);
     music.setVolume((Number(settings.bgm_volume) || 0) / 100);
-    music.configure(list, !!settings.playlist_shuffle);
+    music.configure(music.musicTracks(settings), !!settings.playlist_shuffle);
   }, [settings]);
 
-  // Playback starts only once the room's mute and pause are known, so a paused
-  // or muted room never gets a burst of sound on load.
+  // Playback is exactly what the saved room state says, so a pause or stop made
+  // anywhere in the app is already in force the moment a screen opens.
   useEffect(() => {
-    if (!roomReady || !settings) return;
-    if (music.musicTracks(settings).length) music.play();
-  }, [roomReady, settings]);
+    if (!settings || !room) return;
+    if (!music.musicTracks(settings).length) return;
+    if (room.stopped) music.stop();
+    else music.play();
+  }, [room, settings]);
 
   // The first tap or key press is what lets a browser start audio at all.
   useEffect(() => {
@@ -173,16 +171,18 @@ function MusicEngine() {
 
   if (!state.total) return null;
 
-  const silent = state.localMuted || state.muted || state.roomPaused;
+  const silent = state.localMuted || state.muted || state.roomPaused || state.stopped;
   const label = state.blocked
     ? "Enable sound"
-    : state.roomPaused
-      ? "Music paused"
-      : state.localMuted
-        ? "Unmute sound"
-        : state.muted
-          ? "Muted by host"
-          : "Mute sound";
+    : state.stopped
+      ? "Music stopped"
+      : state.roomPaused
+        ? "Music paused"
+        : state.localMuted
+          ? "Unmute sound"
+          : state.muted
+            ? "Muted by host"
+            : "Mute sound";
 
   return (
     <button

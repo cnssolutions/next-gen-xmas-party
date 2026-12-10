@@ -158,8 +158,13 @@ let failed = new Set();
 let clockOffset = 0;
 /** The host's room-wide pause: it freezes the shared clock, not this device. */
 let roomPaused = false;
+/** The room's stop: silence until the host plays again. */
+let roomStopped = false;
 let pauseAt = 0;
 let shiftMs = 0;
+
+/** This device's own mute, remembered so a page change never turns it back on. */
+const LOCAL_MUTE_KEY = "xmas:music-muted";
 
 /** Aligns the shared clock with the server so device clocks cannot drift. */
 export function setClockOffset(ms) {
@@ -186,6 +191,7 @@ function snapshot() {
     muted,
     localMuted,
     roomPaused,
+    stopped: roomStopped,
     index: activeIndex,
     title: tracks[activeIndex]?.title || "",
     total: tracks.length,
@@ -216,8 +222,24 @@ function level() {
 /** This device's own mute, separate from the host's room-wide mute. */
 export function setLocalMuted(value) {
   localMuted = !!value;
+  try {
+    window.localStorage.setItem(LOCAL_MUTE_KEY, localMuted ? "1" : "0");
+  } catch {
+    // a blocked store only costs the memory of this choice
+  }
   if (el) el.volume = level();
   emit();
+}
+
+/** Reads this device's saved mute, so a reload or a page change keeps it. */
+export function restoreLocalMuted() {
+  try {
+    localMuted = window.localStorage.getItem(LOCAL_MUTE_KEY) === "1";
+    if (el) el.volume = level();
+    emit();
+  } catch {
+    // no stored choice to read
+  }
 }
 
 function ensureNode() {
@@ -285,7 +307,7 @@ function startTrack(index, offset, autoplay = true) {
 }
 
 function tick(force) {
-  if (!schedule || !tracks.length) return;
+  if (!schedule || !tracks.length || roomStopped) return;
   if (!playing && !roomPaused) return;
   const pos = positionAt(sharedNow());
   if (!pos) return;
@@ -327,6 +349,18 @@ export function setRoomPause(paused, pausedAtMs, shift) {
   emit();
 }
 
+/**
+ * The room's stop, saved with the event like the pause: every screen goes quiet
+ * and stays quiet, and the next Play starts the loop again where it is now.
+ */
+export function setRoomStopped(value) {
+  const next = !!value;
+  if (next === roomStopped) return;
+  roomStopped = next;
+  if (next) stop();
+  else emit();
+}
+
 export async function configure(next, shuffle) {
   const list = Array.isArray(next) ? next : [];
   const key = `${list.map((track) => `${track.url}:${track.duration || 0}`).join("|")}${
@@ -352,7 +386,7 @@ export async function configure(next, shuffle) {
 }
 
 export function play() {
-  if (!tracks.length) return;
+  if (!tracks.length || roomStopped) return;
   const audio = ensureNode();
   blocked = false;
   playing = true;
