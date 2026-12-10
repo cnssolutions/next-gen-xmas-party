@@ -168,8 +168,8 @@ export default function useGuestSession(event = "live") {
       BEAT_MS + Math.random() * 5000,
     );
 
-    // The show lives on the server, so the screen asks for it on a short clock:
-    // a host action reaches every phone in a second or two, never minutes.
+    // The safety net for a socket that never connected: one slow read, never a
+    // clock that a room full of phones all hit at once.
     const poll = window.setInterval(() => {
       if (document.visibilityState !== "visible") return;
       syncRef.current();
@@ -253,6 +253,8 @@ export default function useGuestSession(event = "live") {
     setJoinError("");
     setStatus("connected");
     await leaveNow(key, event);
+    // Rebuild the join screen at once rather than waiting for the slow safety sync.
+    syncRef.current();
   }, [event]);
 
   return {

@@ -1,4 +1,4 @@
-import { toPublicState } from "@/lib/showState";
+import { closesAtFor, toPublicState } from "@/lib/showState";
 
 /**
  * What a guest's screen should show, worked out on the phone itself.
@@ -33,6 +33,9 @@ export function screenFromState(state, base) {
     currentAward,
     awards,
     myPick: currentAward ? picks[currentAward.uid] || "" : "",
+    // Recomputed from the pushed record, so a new question carries its own
+    // deadline instead of the one that has already run out.
+    votingClosesAt: closesAtFor(state, base?.windowMs),
   };
 }
 

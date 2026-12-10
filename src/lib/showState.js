@@ -88,5 +88,27 @@ export function toPublicState(record) {
   };
 }
 
+/**
+ * How long a question stays open when the show runs on its own clock. The phone
+ * and the server use this one number, so a vote window shuts at the same instant
+ * on every screen.
+ */
+export function votingWindowMs(settings) {
+  return Math.max(3, Number(settings?.t_nominees) || 7) * 1000;
+}
+
+/** When the open question's vote window shuts, or 0 when nothing is timing it. */
+export function closesAtFor(state, windowMs) {
+  const ms = Number(windowMs) || 0;
+  if (!ms) return 0;
+  if (!state || state.paused) return 0;
+  if (state.votingStatus !== "open" || state.showKind !== "live" || state.phase !== "question") {
+    return 0;
+  }
+  const started = Number(state.phaseStartedAt) || 0;
+  if (!started) return 0;
+  return started + ms - (Number(state.phaseOffsetMs) || 0);
+}
+
 export const MODE_LABEL = { live: "Live voting", pre: "Pre-voting" };
 export const STATUS_LABEL = { waiting: "not open yet", open: "open", closed: "closed" };

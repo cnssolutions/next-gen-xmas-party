@@ -80,11 +80,14 @@ export function noteVote(ns, ms, ok) {
   }
 }
 
-/** A failed request that was not a rate limit; 429s are filed by noteLimit. */
+/**
+ * A failed request. A 429 is filed by noteLimit at the call that was refused, so
+ * it is not counted twice here.
+ */
 export function noteError(ns, error) {
   if (!isTest(ns)) return;
-  if (Number(error?.status) === 429) bucket.rate_limited += 1;
-  else bucket.errors += 1;
+  if (Number(error?.status) === 429) return;
+  bucket.errors += 1;
 }
 
 /** What this instance is holding that has not reached the row yet. */

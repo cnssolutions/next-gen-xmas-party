@@ -136,9 +136,9 @@ export default function DiagnosticsSection() {
         </div>
 
         <p className="text-[11px] leading-relaxed text-white/35">
-          The app allows a limited number of database writes per minute. A hundred phones joining in
-          the same second will see a few joins retry automatically and land a second later; pace the
-          sessions over a minute to measure the guest path rather than the platform's quota.
+          Guests learn about a new question over the live socket, so a phone no longer polls for the
+          show, and votes are written in batches — 75 phones can tap at once without the app refusing
+          anyone. The panel above still names any endpoint that does get refused.
         </p>
       </SectionCard>
 
