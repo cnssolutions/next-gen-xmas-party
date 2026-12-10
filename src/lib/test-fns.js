@@ -177,7 +177,7 @@ export const getDiagnostics = createServerFn({ method: "GET" })
     const [run, people, state, ballots] = await Promise.all([
       findRun(base44),
       readPeopleCached(base44, SIM),
-      readStateCached(base44, SIM),
+      readState(base44, SIM),
       readBallotsCached(base44, SIM),
     ]);
     const presence = readPresence(people);
@@ -336,7 +336,6 @@ async function loadStatus(base44) {
       : null,
     active: readPresence(people).active,
   };
-  loadStatusCache = { at: Date.now(), value };
   return value;
 }
 
@@ -369,8 +368,10 @@ async function verifyTest(base44) {
   const runRows = await base44.entities.TestRun.filter({ run_key: "test" }, { limit: 5 });
   const run = (Array.isArray(runRows) ? runRows : runRows?.items || [])[0] || null;
 
+  // Read straight from the table: who is eligible is the question this check
+  // answers, so a copy a few seconds old would misreport the room.
   const [people, awards] = await Promise.all([
-    readPeopleCached(base44, SIM),
+    listAll(base44, "Participant", { namespace: SIM }, 1000),
     readAwardsCached(base44),
   ]);
   const raw = await base44.entities.Ballot.filter({ namespace: SIM }, { limit: 3000 });
@@ -444,7 +445,6 @@ async function runLoadAction(base44, action) {
     action === "set_joining" ? true : undefined,
     SIM,
   );
-  loadStatusCache = { at: 0, value: null };
   diagCache = { at: 0, value: null };
   return result;
 }
@@ -476,7 +476,6 @@ export const setSimEnabled = createServerFn({ method: "POST" })
       updated_at: new Date().toISOString(),
     });
     runFreshAt = 0;
-    loadStatusCache = { at: 0, value: null };
     return { ok: true, enabled: !!saved.sim_enabled };
   });
 

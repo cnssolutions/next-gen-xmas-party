@@ -15,6 +15,10 @@ const JOIN_GAP_MS = 900;
 const BEAT_MS = 18000;
 const POLL_MS = 45000;
 const WATCH_MS = 4000;
+/** How long one question waits for its last guest to land a vote. */
+const VOTE_WAIT_MS = 20000;
+/** How many times a guest is asked to join before it is reported as missing. */
+const JOIN_TRIES = 3;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -51,6 +55,10 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
     reasons: {},
     failures: [],
     verify: null,
+    // A question the room did not finish, and the run's own verdict.
+    shortQuestions: [],
+    missingVotes: 0,
+    complete: false,
   };
 
   const guests = Array.from({ length: count }, (_, index) => ({
@@ -95,6 +103,9 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
       reasons: stats.reasons,
       failures: stats.failures.slice(-12),
       verify: stats.verify,
+      shortQuestions: stats.shortQuestions.slice(-6),
+      missingVotes: stats.missingVotes,
+      complete: stats.complete,
       endedEarly: stoppedEarly,
       polls: stats.polls,
       pollFail: stats.pollFail,
@@ -179,17 +190,28 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
       return;
     }
 
-    const join = await timed(() =>
-      api.join({ data: { browser_key: guest.key, display_name: guest.name, event: "test" } }),
-    );
+    // A guest cannot retry its own join, so it is tried a few times here: one
+    // dropped request must never leave the room a guest short.
+    let join = null;
+    for (let attempt = 0; attempt < JOIN_TRIES && !stopped; attempt += 1) {
+      const tried = await timed(() =>
+        api.join({ data: { browser_key: guest.key, display_name: guest.name, event: "test" } }),
+      );
+      if (tried.ok && tried.value?.ok) {
+        join = tried;
+        break;
+      }
+      if (!tried.ok) note(tried.error);
+      if (attempt < JOIN_TRIES - 1) await sleep(600 * (attempt + 1));
+    }
     guest.settled = true;
-    if (join.ok && join.value?.ok) {
+    if (join) {
       guest.joined = true;
       stats.joinOk += 1;
       stats.joinMs.push(join.ms);
     } else {
       stats.joinFail += 1;
-      if (!join.ok) note(join.error);
+      recordFailure("join", 0, `${guest.name} could not join`, 0);
     }
     mark();
     if (!guest.joined) return;
@@ -282,10 +304,46 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
   }
 
   /** Everyone who is in and has not answered this question yet, all at once. */
-  async function voteRound(award) {
-    const voters = guests.filter((guest) => guest.joined && !guest.voted.has(award.uid));
-    if (!voters.length) return;
-    await Promise.all(voters.map((guest, index) => castVote(guest, award, index)));
+  async function voteRound(award, voters) {
+    const pending = voters || guests.filter((guest) => guest.joined && !guest.voted.has(award.uid));
+    if (!pending.length) return;
+    await Promise.all(pending.map((guest, index) => castVote(guest, award, index)));
+  }
+
+  const eligible = () => guests.filter((guest) => guest.joined).length;
+
+  /**
+   * Waits for every guest in the room to land a vote on this question, and says
+   * plainly when one cannot. A question is never closed on a half-counted room: a
+   * vote that never landed is reported as a failure with the reason the server
+   * gave, so the panel explains it instead of only counting it.
+   */
+  async function collect(award) {
+    const deadline = Date.now() + VOTE_WAIT_MS;
+    for (let attempt = 0; attempt < 6 && !stopped; attempt += 1) {
+      const missing = guests.filter((guest) => guest.joined && !guest.voted.has(award.uid));
+      if (!missing.length) return { ok: true };
+      if (Date.now() >= deadline) break;
+      await voteRound(award, missing);
+      if (stopped) return { ok: false };
+      if (!guests.some((guest) => guest.joined && !guest.voted.has(award.uid))) return { ok: true };
+      // A refusal is usually a moment's disagreement between server instances;
+      // asking again a beat later is enough, and never more than a few times.
+      await sleep(400 * (attempt + 1));
+    }
+
+    const missing = guests.filter((guest) => guest.joined && !guest.voted.has(award.uid));
+    if (!missing.length) return { ok: true };
+    const reason =
+      Object.entries(stats.reasons).sort((a, b) => b[1] - a[1])[0]?.[0] || "no answer";
+    stats.missingVotes += missing.length;
+    recordFailure(
+      "vote",
+      0,
+      `${missing.length} of ${eligible()} guests did not vote on question ${round} (${reason})`,
+      0,
+    );
+    return { ok: false, missing: missing.length, reason };
   }
 
   async function orchestrate() {
@@ -330,20 +388,45 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
     // One pass through the lineup: the same open, close, tally and next the host
     // presses on the night.
     const answered = new Set();
-    for (let step = 0; step < 40 && !stopped; step += 1) {
-      const now = await readStatus(true);
+    for (let step = 0; step < (total || 40) && !stopped; step += 1) {
+      let now = await readStatus(true);
       if (!now?.enabled) {
         finish("Stopped by the host.");
         return;
       }
-      if (!now.award || answered.has(now.award.uid)) break;
+      if (!now.award) break;
+      if (answered.has(now.award.uid)) {
+        // The advance may still be landing; one more look decides it.
+        await sleep(700);
+        now = await readStatus(true);
+        if (!now?.award || answered.has(now.award.uid)) break;
+      }
       answered.add(now.award.uid);
       round = answered.size;
 
-      stage = `Voting — question ${Math.min(round, total || round)} of ${total || round}`;
+      // A question is never voted into while it reads as closed: the show is put
+      // on this question first, so no guest is refused over a stale show.
+      if (now.votingStatus !== "open") {
+        const opened = await timed(() => call({ data: { action: "open_voting" } }));
+        if (!opened.ok || opened.value?.ok === false) {
+          recordFailure(
+            "open_voting",
+            opened.error?.status,
+            opened.ok ? opened.value?.reason : messageOf(opened.error),
+            opened.ms,
+          );
+          finish("Opening the question failed — see the failures below.");
+          return;
+        }
+        await sleep(300);
+      }
+
+      stage = `Voting — question ${round} of ${total || round}`;
       mark();
-      await voteRound(now.award);
+      // Every guest in the room answers before the question is closed.
+      const got = await collect(now.award);
       if (stopped) return;
+      if (!got.ok) stats.shortQuestions.push({ round, missing: got.missing, reason: got.reason });
 
       stage = "Closing and tallying…";
       mark();
@@ -388,10 +471,15 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
     }
 
     await call({ data: { action: "end" } }).catch(() => {});
+
+    // Complete means all of it: every question played, every guest's vote saved,
+    // and the saved ballots agreeing with the room.
+    stats.complete =
+      !!stats.verify?.pass && answered.size >= total && !stats.missingVotes;
     finish(
-      stats.verify?.pass
-        ? "Run complete — every vote is saved."
-        : "Run complete. Check the saved ballots below.",
+      stats.complete
+        ? `Run complete — all ${answered.size} questions verified.`
+        : `Run finished with gaps — ${answered.size} of ${total || answered.size} questions, see below.`,
     );
   }
 
