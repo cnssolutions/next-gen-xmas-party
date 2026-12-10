@@ -232,7 +232,7 @@ function LoadTestWorkspace() {
 
         <SectionCard
           title="Server confirmation"
-          description="What the test event itself received, counted on the server rather than in this tab."
+          description="Durable shared totals, reconciled against persisted ballots at the end. This is not a server-instance cache."
         >
           <div className="flex flex-wrap gap-x-6 gap-y-2 text-[11px] text-white/45">
             <span>Guests joined: {server?.run?.joins ?? 0}</span>
@@ -242,6 +242,7 @@ function LoadTestWorkspace() {
             <span>Rate-limit errors: {server?.run?.rateLimited ?? 0}</span>
             <span>Repeats merged: {server?.run?.duplicates ?? 0}</span>
           </div>
+          {server?.closing ? <p className="text-xs text-muted-foreground" role="status">Closing checkpoint: {server.closing.stage}. Automatic recovery is active; confirmed votes remain saved.</p> : null}
           {server?.limits?.length ? (
             <ul className="space-y-1" data-testid="loadtest-limits">
               {server.limits.map((item) => (

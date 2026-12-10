@@ -9,7 +9,7 @@ import { createLoadTest } from "@/lib/loadTestRunner";
  * test-show action endpoint (the admin's own, or the one opened by a test link).
  */
 export default function useLoadTest(call) {
-  const [count, setCount] = useState(25);
+  const [count, setCount] = useState(50);
   const [snap, setSnap] = useState(null);
   const [running, setRunning] = useState(false);
 

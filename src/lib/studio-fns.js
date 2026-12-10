@@ -3,7 +3,8 @@ import { setResponseStatus } from "@tanstack/react-start/server";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth-middleware";
 import { sortAwards } from "@/lib/awards";
-import { forgetCaches, forgetMediaCaches, listAll, readAwards } from "@/lib/show-fns";
+import { listAll, readAwards } from "@/lib/studio-data.server";
+import { updateEventConfiguration } from "@/lib/ceremony-room.server";
 
 function assertAdmin(context) {
   if (context.user?.role !== "admin") {
@@ -78,7 +79,7 @@ export const saveAwards = createServerFn({ method: "POST" })
     const saved = await Promise.all(jobs);
     const removed = existing.filter((record) => !keep.has(record.uid));
     await Promise.all(removed.map((record) => base44.entities.Award.delete(record.id)));
-    forgetCaches();
+    await updateEventConfiguration(context.getBase44(), "awards", sortAwards(saved));
 
     return { awards: sortAwards(saved) };
   });
@@ -132,7 +133,7 @@ export const saveTemplate = createServerFn({ method: "POST" })
     const saved = existing[0]
       ? await base44.entities.StageTemplate.update(existing[0].id, data.template)
       : await base44.entities.StageTemplate.create(data.template);
-    forgetMediaCaches();
+    await updateEventConfiguration(context.getBase44(), "templates", { record: saved });
     return { template: saved };
   });
 
@@ -149,7 +150,7 @@ export const createAsset = createServerFn({ method: "POST" })
     assertAdmin(context);
     const base44 = context.getBase44().asServiceRole;
     const asset = await base44.entities.Asset.create(data);
-    forgetMediaCaches();
+    await updateEventConfiguration(context.getBase44(), "assets", { record: asset });
     return { asset };
   });
 
@@ -160,6 +161,6 @@ export const deleteAsset = createServerFn({ method: "POST" })
     assertAdmin(context);
     const base44 = context.getBase44().asServiceRole;
     await base44.entities.Asset.delete(data.id);
-    forgetMediaCaches();
+    await updateEventConfiguration(context.getBase44(), "assets", { remove: data.id });
     return { ok: true };
   });

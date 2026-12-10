@@ -5,10 +5,12 @@
  * found on the table when the run ended — the saved ballots themselves — and that
  * is the only thing that decides whether the test passed.
  */
-export default function RunProgress({ snap }) {
+import DatabaseReads from "@/components/loadtest/DatabaseReads";
+
+export default function RunProgress({ snap, server }) {
   const count = snap?.count || 0;
   const joined = snap?.joined || 0;
-  const verify = snap?.verify || null;
+  const verify = Array.isArray(snap?.verify?.questions) ? snap.verify : null;
   const reasons = Object.entries(snap?.reasons || {});
   const failures = snap?.failures || [];
 
@@ -105,6 +107,7 @@ export default function RunProgress({ snap }) {
       </div>
 
       <VerifyBlock verify={verify} finished={!!snap?.finished} />
+      <DatabaseReads report={snap?.reads || server?.reads || verify?.reads} />
 
       {failures.length ? (
         <div className="rounded-xl border border-red-400/20 bg-red-400/[0.06] p-3" data-testid="loadtest-failures">
@@ -143,14 +146,14 @@ function VerifyBlock({ verify, finished }) {
         </p>
         <p className="mt-1.5 text-[11px] text-white/35">
           {finished
-            ? "No check was returned — press Start to run again."
-            : "The saved ballots are counted when the run ends."}
+            ? "No persisted-ballot check completed. This run is not verified. The recoverable event state has been retained."
+            : "Every question, including unanswered questions, is checked against persisted ballots, durable totals and saved results."}
         </p>
       </div>
     );
   }
 
-  const missing = verify.questions.filter((item) => item.voters !== verify.expected);
+  const missing = verify.questions.filter((item) => item.voters !== verify.expected || !item.aggregateMatches || !item.resultMatches);
 
   return (
     <div
@@ -177,11 +180,14 @@ function VerifyBlock({ verify, finished }) {
           Saved ballots: <span className="text-[#f7efdd]">{verify.ballots}</span>
         </span>
         <span>
-          Questions answered: <span className="text-[#f7efdd]">{verify.answered}</span>
+          Questions verified: <span className="text-[#f7efdd]">{verify.complete} / {verify.totalQuestions ?? verify.questions.length}</span>
         </span>
         <span>
           Guests expected per question: <span className="text-[#f7efdd]">{verify.expected}</span>
         </span>
+        <span>Persisted votes: <span className="text-[#f7efdd]">{verify.savedVotes}</span></span>
+        <span>Durable total: <span className="text-[#f7efdd]">{verify.aggregateVotes}</span></span>
+        <span>Conflicting picks: <span className="text-[#f7efdd]">{verify.mismatchedPicks ?? 0}</span></span>
         <span>
           Server vote submissions: <span className="text-[#f7efdd]">{verify.server.attempts}</span>
         </span>
@@ -200,7 +206,7 @@ function VerifyBlock({ verify, finished }) {
                   item.voters === verify.expected ? "text-emerald-300" : "text-amber-300"
                 }`}
               >
-                {item.voters} / {verify.expected}
+                {item.voters} / {verify.expected} · total {item.aggregate ?? "?"} · result {item.resultVotes ?? "?"}
               </span>
             </li>
           ))}

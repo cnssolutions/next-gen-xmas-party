@@ -36,13 +36,14 @@ export default function GuestApp({ settings, event = "live" }) {
           data: {
             browser_key: key,
             picks: [{ award_id: award.uid, nominee_id: nomineeId }],
+            run_id: context?.runId,
             event,
           },
         }),
       );
       if (!result.ok) {
         setNotice(
-          result.reason === "closed" ? "Voting just closed." : "That vote did not save. Tap again.",
+          result.pending ? "Your vote is waiting to be saved. Keep this page open; another tap will not count twice." : result.reason === "closed" ? "Voting just closed." : "That vote did not save. Tap again.",
         );
       } else {
         // The answer is in: the confirmation is drawn from the server's own reply,
@@ -51,8 +52,8 @@ export default function GuestApp({ settings, event = "live" }) {
           current
             ? {
                 ...current,
-                myPick: nomineeId,
-                myPicks: { ...current.myPicks, [award.uid]: nomineeId },
+                myPick: result.myPicks?.[award.uid] || nomineeId,
+                myPicks: { ...current.myPicks, ...(result.myPicks || { [award.uid]: nomineeId }) },
                 ballotStatus: "submitted",
               }
             : current,

@@ -3,6 +3,7 @@ import { setResponseStatus } from "@tanstack/react-start/server";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth-middleware";
 import { DEFAULT_SETTINGS, normalizeSettings } from "@/lib/eventSettings";
+import { roomCall, updateEventConfiguration } from "@/lib/ceremony-room.server";
 
 const CONFIG_KEY = "main";
 
@@ -72,9 +73,9 @@ let settingsCache = { at: 0, value: null };
 
 /** Public read: the home page, the guest page and the projector all need it. */
 export const getEventSettings = createServerFn({ method: "GET" }).handler(async ({ context }) => {
-  const record = await findRecord(context.getBase44().asServiceRole);
-  const settings = record ? { ...DEFAULT_SETTINGS, ...pickEditable(record) } : DEFAULT_SETTINGS;
-  return { settings: normalizeSettings(settings), hasSaved: !!record };
+  const result = await roomCall(context.getBase44(), "live", "getEventSettings");
+  if (result?.ok === false) throw new Error(result.message || "Event settings are temporarily unavailable");
+  return { settings: normalizeSettings(result.settings), hasSaved: result.hasSaved };
 });
 
 const settingsSchema = z.object({
@@ -149,6 +150,7 @@ export const saveEventSettings = createServerFn({ method: "POST" })
       ? await base44.entities.EventSettings.update(existing.id, payload)
       : await base44.entities.EventSettings.create({ ...payload, config_key: CONFIG_KEY });
     settingsCache = { at: 0, value: null };
+    await updateEventConfiguration(context.getBase44(), "settings", normalizeSettings(saved));
 
     return { settings: normalizeSettings({ ...DEFAULT_SETTINGS, ...pickEditable(saved) }) };
   });

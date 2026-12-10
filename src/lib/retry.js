@@ -15,7 +15,7 @@ export async function withRetry(call, attempts = 3, delay = 500) {
       last = error;
       const status = Number(error?.status);
       if (index === attempts - 1 || status === 401 || status === 403) break;
-      const wait = status === 429 ? 900 + index * 800 : delay * (index + 1);
+      const wait = status === 429 ? Math.max(1000, (error?.retryAt || Date.now() + 65000) - Date.now()) : delay * (index + 1);
       await new Promise((resolve) => {
         setTimeout(resolve, wait);
       });
@@ -38,7 +38,7 @@ export async function withJoinRetry(call, attempts = 5) {
       last = error;
       const status = Number(error?.status);
       if (index === attempts - 1 || status === 401 || status === 403) break;
-      const wait = status === 429 ? 2500 * (index + 1) : 900 * (index + 1);
+      const wait = status === 429 ? Math.max(1000, (error?.retryAt || Date.now() + 65000) - Date.now()) : 900 * (index + 1);
       await new Promise((resolve) => {
         setTimeout(resolve, wait);
       });

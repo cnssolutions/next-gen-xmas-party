@@ -11,6 +11,8 @@
  * Every call it makes is the live code path; only the rows are the test's own.
  */
 
+import { completeTestAction } from "@/lib/loadTestRecovery";
+
 const JOIN_GAP_MS = 900;
 const BEAT_MS = 18000;
 const POLL_MS = 45000;
@@ -55,6 +57,7 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
     reasons: {},
     failures: [],
     verify: null,
+    reads: null,
     // A question the room did not finish, and the run's own verdict.
     shortQuestions: [],
     missingVotes: 0,
@@ -78,6 +81,12 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
   let dirty = true;
   let statusAt = 0;
   let statusValue = null;
+  let loops = [];
+  const command = data => completeTestAction(call, data, {
+    stopped: () => stopped,
+    onWait: () => { stage = `Recovering ${data.action}; this run and its votes are retained…`; dirty = true; },
+  });
+  const guestRequest = (fn, data) => completeTestAction(fn, data, { stopped: () => stopped });
 
   const mark = () => {
     dirty = true;
@@ -103,6 +112,7 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
       reasons: stats.reasons,
       failures: stats.failures.slice(-12),
       verify: stats.verify,
+      reads: stats.reads,
       shortQuestions: stats.shortQuestions.slice(-6),
       missingVotes: stats.missingVotes,
       complete: stats.complete,
@@ -164,7 +174,7 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
   /** The test show's own state, shared by the round loop and the stop watchdog. */
   async function readStatus(force = false) {
     if (!force && statusValue && Date.now() - statusAt < 1200) return statusValue;
-    const result = await call({ data: { action: "status" } });
+    const result = await command({ action: "status" });
     statusValue = result;
     statusAt = Date.now();
     return result;
@@ -195,7 +205,7 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
     let join = null;
     for (let attempt = 0; attempt < JOIN_TRIES && !stopped; attempt += 1) {
       const tried = await timed(() =>
-        api.join({ data: { browser_key: guest.key, display_name: guest.name, event: "test" } }),
+        guestRequest(api.join, { browser_key: guest.key, display_name: guest.name, event: "test" }),
       );
       if (tried.ok && tried.value?.ok) {
         join = tried;
@@ -207,6 +217,7 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
     guest.settled = true;
     if (join) {
       guest.joined = true;
+      guest.runId = join.value.context?.runId;
       stats.joinOk += 1;
       stats.joinMs.push(join.ms);
     } else {
@@ -251,7 +262,7 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
     if (!nominee) return;
     const picks = [{ award_id: award.uid, nominee_id: nominee.id }];
     stats.voteAttempts += 1;
-    const result = await timed(() => api.vote({ data: { browser_key: guest.key, picks, event: "test" } }));
+    const result = await timed(() => guestRequest(api.vote, { browser_key: guest.key, picks, run_id: guest.runId, event: "test" }));
 
     // The request never reached an answer: cancelled by the run, or a real failure.
     if (!result.ok) {
@@ -288,7 +299,7 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
       stats.dupSent += 1;
       stats.voteAttempts += 1;
       const again = await timed(() =>
-        api.vote({ data: { browser_key: guest.key, picks, event: "test" } }),
+        guestRequest(api.vote, { browser_key: guest.key, picks, run_id: guest.runId, event: "test" }),
       );
       if (again.ok && again.value?.ok) stats.dupOk += 1;
       else if (!again.ok) {
@@ -362,9 +373,10 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
 
     stage = "Emptying the test event…";
     mark();
-    await call({ data: { action: "clear_event" } });
-    await call({ data: { action: "set_joining" } });
-    const started = await call({ data: { action: "start_live" } });
+    const prepared = await command({ action: "clear_event", expected: count });
+    if (prepared?.ok === false) throw new Error(`Preparing the run was refused: ${prepared.reason}`);
+    await command({ action: "set_joining" });
+    const started = await command({ action: "start_live" });
     if (started?.ok === false) {
       finish(
         started.reason === "no_awards"
@@ -374,6 +386,8 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
       return;
     }
 
+    // Do not launch even the first guest until clearing the previous run has finished.
+    loops = guests.map((guest, index) => runGuest(guest, index));
     stage = `Joining ${count} virtual guests…`;
     mark();
     const joinDeadline = Date.now() + Math.max(30000, count * JOIN_GAP_MS + 45000);
@@ -407,7 +421,7 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
       // A question is never voted into while it reads as closed: the show is put
       // on this question first, so no guest is refused over a stale show.
       if (now.votingStatus !== "open") {
-        const opened = await timed(() => call({ data: { action: "open_voting" } }));
+        const opened = await timed(() => command({ action: "open_voting", award_uid: now.award.uid }));
         if (!opened.ok || opened.value?.ok === false) {
           recordFailure(
             "open_voting",
@@ -430,7 +444,7 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
 
       stage = "Closing and tallying…";
       mark();
-      const closed = await timed(() => call({ data: { action: "close_voting" } }));
+      const closed = await timed(() => command({ action: "close_voting", award_uid: now.award.uid }));
       if (!closed.ok) {
         recordFailure("close_voting", closed.error?.status, messageOf(closed.error), closed.ms);
         finish("Closing the question failed — see the failures below.");
@@ -445,7 +459,9 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
       // minute, and the tally of one question is three of them.
       await sleep(2000);
       if (stopped) return;
-      const moved = await timed(() => call({ data: { action: "next" } }));
+      const moved = step + 1 < total
+        ? await timed(() => command({ action: "next", award_uid: now.award.uid }))
+        : { ok: true, value: { ok: true } };
       if (!moved.ok || moved.value?.ok === false) {
         recordFailure(
           "next",
@@ -461,21 +477,25 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
 
     if (stopped) return;
 
+    // End the show before the final audit, so its writes and any errors are part
+    // of the same measured run. Ending retains all ballots and results.
+    await command({ action: "end" });
     // The run is only called complete once the saved ballots agree with it.
     stage = "Checking the saved ballots…";
     mark();
     try {
-      stats.verify = await call({ data: { action: "verify" } });
+      stats.verify = await command({ action: "verify" });
+      stats.reads = stats.verify?.reads;
     } catch (error) {
       recordFailure("verify", error?.status, messageOf(error), 0);
     }
 
-    await call({ data: { action: "end" } }).catch(() => {});
-
     // Complete means all of it: every question played, every guest's vote saved,
     // and the saved ballots agreeing with the room.
     stats.complete =
-      !!stats.verify?.pass && answered.size >= total && !stats.missingVotes;
+      !!stats.verify?.pass && answered.size === total && !stats.missingVotes &&
+      stats.verify.expected === count && stats.verify.savedVotes === stats.votesOk &&
+      stats.verify.savedVotes === count * total;
     finish(
       stats.complete
         ? `Run complete — all ${answered.size} questions verified.`
@@ -497,8 +517,6 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
       }
     }, WATCH_MS);
 
-    const loops = guests.map((guest, index) => runGuest(guest, index));
-
     try {
       await orchestrate();
     } catch (error) {
@@ -509,6 +527,17 @@ export function createLoadTest({ count, call, guests: api, onUpdate }) {
       // Every loop reads the flag, so they end within a second or two.
       stopped = true;
       await Promise.race([Promise.all(loops), sleep(3000)]);
+      // A failed/aborted run still returns the persisted evidence, never just the
+      // browser's acknowledgements. Verification includes ALL questions, even zeroes.
+      if (!stats.verify && guests.some(guest => guest.joined)) {
+        try {
+          const verification = await call({ data: { action: "verify" } });
+          if (Array.isArray(verification?.questions)) stats.verify = verification;
+        }
+        catch (error) { recordFailure("verify", error?.status, messageOf(error), 0); }
+      }
+      try { stats.reads = await call({ data: { action: "report" } }); }
+      catch { stats.reads = stats.verify?.reads || null; }
       clearInterval(ticker);
       dirty = false;
       onUpdate(snapshot());

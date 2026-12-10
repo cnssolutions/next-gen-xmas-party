@@ -115,6 +115,8 @@ export default function HostConsole() {
                 ? "No clip is set to “when I press Play Easter egg” for this moment."
                 : "That did not work.",
           );
+        } else if (result?.pending) {
+          toast.info(result.message || "Closing is saved and will resume automatically.");
         } else if (result?.message) {
           toast.success(result.message);
         }
@@ -137,7 +139,7 @@ export default function HostConsole() {
   /* Auto mode: the host page advances the ceremony on the saved timings. */
   useEffect(() => {
     if (!state || !settings || !auto || state.paused || state.showKind !== "live") return;
-    if (busy) return;
+    if (busy || summary?.closing) return;
     if (Date.now() - firing.current < 4000) return;
     const elapsed = phaseElapsedMs(state, now + offset.current);
     const total = phaseSeconds(settings, state.phase) * 1000;
@@ -155,7 +157,7 @@ export default function HostConsole() {
       firing.current = Date.now();
       run("next");
     }
-  }, [state, settings, auto, busy, now, run]);
+  }, [state, settings, auto, busy, now, run, summary?.closing]);
 
   // Two missed polls still counts as live: a slow answer is not a lost connection.
   const connected = Date.now() - lastOk < 12000;
@@ -195,7 +197,8 @@ export default function HostConsole() {
           votingClosesAt={summary?.votingClosesAt || 0}
         />
 
-        <HostRemote state={state} busy={!!busy} onAction={run} />
+        <HostRemote state={state} busy={!!busy || !!summary?.closing} onAction={run} />
+        {summary?.closing ? <p className="mt-3 text-sm text-muted-foreground" role="status">Closing is saved. Results will appear when persistence resumes; this question is not lost.</p> : null}
 
         <section className="mt-4 grid grid-cols-2 gap-2 text-xs">
           <Chip label="Joining" value={state?.joiningOpen ? "Open" : "Closed"} good={state?.joiningOpen} />

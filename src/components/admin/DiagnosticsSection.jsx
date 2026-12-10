@@ -143,9 +143,9 @@ export default function DiagnosticsSection() {
         </div>
 
         <p className="text-[11px] leading-relaxed text-white/35">
-          Guests learn about a new question over the live socket, so a phone no longer polls for the
-          show, and votes are written in batches — 75 phones can tap at once without the app refusing
-          anyone. The panel above still names any endpoint that does get refused.
+          Guest screens use live updates plus a slow safety sync. Their polling and heartbeat calls
+          read durable event state without listing guests or ballots. Pending writes and closing
+          checkpoints survive interruptions and resume after the request window resets.
         </p>
       </SectionCard>
 
@@ -259,8 +259,8 @@ export default function DiagnosticsSection() {
           ) : null}
         </div>
         <p className="text-[11px] leading-relaxed text-white/30">
-          Counters come from the server instances that served the test sessions and are folded
-          together every few seconds, so the totals cover the whole run.
+          Counters and totals are stored by the event's durable coordinator, shared across every
+          server instance. Final verification checks every saved ballot and question result.
         </p>
       </SectionCard>
     </div>

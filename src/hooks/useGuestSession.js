@@ -41,6 +41,7 @@ export default function useGuestSession(event = "live") {
 
   const keyRef = useRef("");
   const joinedRef = useRef(false);
+  const runIdRef = useRef("");
   const failsRef = useRef(0);
   const reportedRef = useRef(false);
   const lastSyncRef = useRef(0);
@@ -92,7 +93,9 @@ export default function useGuestSession(event = "live") {
           if (Number.isFinite(result.serverNow)) {
             offsetRef.current = result.serverNow - Date.now();
           }
-          setContext(result);
+          const newRun = runIdRef.current && result.runId !== runIdRef.current;
+          runIdRef.current = result.runId || "";
+          setContext(current => current && !newRun ? { ...result, myPicks: { ...current.myPicks, ...result.myPicks }, myPick: result.currentAward ? result.myPick || current.myPicks?.[result.currentAward.uid] || "" : "" } : result);
         }
         setStatus("connected");
       } catch {
@@ -226,6 +229,7 @@ export default function useGuestSession(event = "live") {
         }
         joinedRef.current = true;
         if (result.context) {
+          runIdRef.current = result.context.runId || "";
           setContext(result.context);
           lastSyncRef.current = Date.now();
         } else {

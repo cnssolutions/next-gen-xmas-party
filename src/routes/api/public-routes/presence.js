@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { forgetCaches } from "@/lib/show-fns";
+import { roomCall } from "@/lib/ceremony-room.server";
 
 /**
  * The only thing a closing tab sends: "this device is leaving". It lives under
@@ -22,15 +22,8 @@ export const Route = createFileRoute("/api/public-routes/presence")({
           return Response.json({ ok: false }, { status: 400 });
         }
 
-        const base44 = context.getBase44().asServiceRole;
-        // Only this one device, and only in the event it came from: a test guest
-        // leaving can never drop a real one.
-        const namespace = body?.event === "test" ? "sim" : "live";
-        await base44.entities.Participant.deleteMany({ namespace, browser_key: key });
-        // The room's shared copy of the guest list is now stale; the next read
-        // must not put this guest back on the screen they just left.
-        forgetCaches();
-        return Response.json({ ok: true });
+        const result = await roomCall(context.getBase44(), body?.event === "test" ? "test" : "live", "leave", { browser_key: key });
+        return Response.json(result, { status: result?.ok === false ? 503 : 200 });
       },
     },
   },

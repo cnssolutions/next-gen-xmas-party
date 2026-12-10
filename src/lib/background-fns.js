@@ -3,7 +3,7 @@ import { setResponseStatus } from "@tanstack/react-start/server";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth-middleware";
 import { rows } from "@/lib/awards";
-import { forgetVideoCache } from "@/lib/show-fns";
+import { updateEventConfiguration } from "@/lib/ceremony-room.server";
 
 function assertAdmin(context) {
   if (context.user?.role !== "admin") {
@@ -38,7 +38,7 @@ export const saveBackgroundVideo = createServerFn({ method: "POST" })
     const video = data.id
       ? await base44.entities.BackgroundVideo.update(data.id, payload)
       : await base44.entities.BackgroundVideo.create(payload);
-    forgetVideoCache();
+    await updateEventConfiguration(context.getBase44(), "videos", { record: video });
     return { video };
   });
 
@@ -48,6 +48,6 @@ export const deleteBackgroundVideo = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     assertAdmin(context);
     await context.getBase44().asServiceRole.entities.BackgroundVideo.delete(data.id);
-    forgetVideoCache();
+    await updateEventConfiguration(context.getBase44(), "videos", { remove: data.id });
     return { ok: true };
   });
