@@ -54,6 +54,13 @@ export default function HostConsole() {
     async (action, value) => {
       if (action === "end" && !window.confirm("End the show on the projector?")) return;
       if (
+        action === "restart" &&
+        !window.confirm(
+          "Restart the game? This clears this run's votes and results and puts the welcome screen back up. Guests stay joined.",
+        )
+      )
+        return;
+      if (
         action === "clear_event" &&
         !window.confirm("Clear every ballot, participant and result? This cannot be undone.")
       )
@@ -209,6 +216,15 @@ export default function HostConsole() {
             className={`${BTN} mt-2 w-full ${state?.musicPaused ? GOLD : SOFT}`}
           >
             {state?.musicPaused ? "Resume music" : "Pause music"}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => run("restart")}
+            disabled={!!busy}
+            className={`${BTN} mt-2 w-full ${SOFT}`}
+          >
+            Restart game
           </button>
         </section>
 

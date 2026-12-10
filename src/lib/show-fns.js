@@ -559,6 +559,7 @@ export const hostAction = createServerFn({ method: "POST" })
         "pause",
         "resume",
         "end",
+        "restart",
         "set_joining",
         "set_voting_mode",
         "set_welcome_messages",
@@ -712,6 +713,28 @@ export const hostAction = createServerFn({ method: "POST" })
           current_award_uid: "",
         });
         message = "Show ended.";
+        break;
+      }
+      case "restart": {
+        // Back to the beginning of the run: this run's votes and reveals go,
+        // the room stays joined and ready to go again.
+        await Promise.all([
+          base44.entities.Ballot.deleteMany(LIVE_QUERY),
+          base44.entities.AwardResult.deleteMany({ snapshot_id: { $exists: true } }),
+        ]);
+        Object.assign(patch, {
+          voting_status: "waiting",
+          show_kind: "",
+          phase: "question",
+          paused: false,
+          phase_started_at: 0,
+          phase_offset_ms: 0,
+          index: 0,
+          current_award_uid: "",
+          snapshot_id: "",
+          closed_at: "",
+        });
+        message = "Game restarted. Guests are still in. Press Start when you’re ready.";
         break;
       }
       case "set_joining": {
