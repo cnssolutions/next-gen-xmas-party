@@ -406,9 +406,11 @@ export const getShowState = createServerFn({ method: "GET" }).handler(async ({ c
 /* ---------------------------------------------------------------- guest side */
 
 /** Everything one guest phone needs to draw its current screen. */
-async function buildGuestContext(base44, browserKey) {
+async function buildGuestContext(base44, browserKey, fresh = false) {
+  // A change the phone was just pushed reads the state row directly, so the new
+  // question can never be served from the short cache from just before it landed.
   const [state, settings] = await Promise.all([
-    readStateCached(base44),
+    fresh ? readState(base44) : readStateCached(base44),
     readSettingsCached(base44),
   ]);
   const pub = effectiveState(toPublicState(state), settings);
@@ -546,10 +548,10 @@ export const renameGuest = createServerFn({ method: "POST" })
 
 /** The guest's screen state. Called on changes and as a slow safety net. */
 export const getGuestContext = createServerFn({ method: "GET" })
-  .validator(z.object({ browser_key: z.string().max(80) }))
+  .validator(z.object({ browser_key: z.string().max(80), fresh: z.boolean().optional() }))
   .handler(async ({ data, context }) => {
     const base44 = context.getBase44().asServiceRole;
-    const result = await buildGuestContext(base44, data.browser_key);
+    const result = await buildGuestContext(base44, data.browser_key, data.fresh === true);
     if (result.joined && data.browser_key) beatKeys.add(data.browser_key);
     await flushBeats(base44);
     return result;
