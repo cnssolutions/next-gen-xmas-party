@@ -3,18 +3,21 @@ import { useServerFn } from "@tanstack/react-start";
 import { base44 } from "@/api/base44Client";
 import { deviceKey, leaveNow } from "@/lib/presence";
 import { withJoinRetry, withRetry } from "@/lib/retry";
+import { screenFromRecord } from "@/lib/guestScreen";
 import { getGuestContext, joinEvent, presenceBeat, reportGuestIssue } from "@/lib/show-fns";
 
 /** How often a device says "still here". Jittered per device, so no bursts. */
 const BEAT_MS = 18000;
 /**
- * How often the screen asks what the show is doing. A host tap lands through the
- * live subscription first; this clock is the safety net for phones whose socket
- * never connected. Every read behind it is shared by the whole room and a phone
- * that has not joined yet costs no database read at all, so a short clock is
- * cheap: 100 phones poll less than one query per second between them.
+ * How often the screen asks the server anything at all.
+ *
+ * It normally never needs to: the show state arrives over the live socket and
+ * the phone draws the next question, the closed vote or a restart from that one
+ * record. This clock is only the safety net for a phone whose socket never
+ * connected, so it is deliberately slow — a room of 75 phones on this interval
+ * costs about two calls a second between them, and no extra database reads.
  */
-const POLL_MS = 3500;
+const POLL_MS = 40000;
 
 /**
  * The guest connection. One live subscription carries show changes, a cheap
@@ -41,6 +44,7 @@ export default function useGuestSession(event = "live") {
   const failsRef = useRef(0);
   const reportedRef = useRef(false);
   const lastSyncRef = useRef(0);
+  const offsetRef = useRef(0);
   const aliveRef = useRef(true);
   const syncTimer = useRef(null);
   const inFlight = useRef(false);
@@ -83,6 +87,11 @@ export default function useGuestSession(event = "live") {
         // when the shared list is a moment behind, so the screen always follows it.
         if (result) {
           joinedRef.current = !!result.joined;
+          // The room's clock, so the phone closes a question's vote at the same
+          // instant the server does instead of waiting for a read.
+          if (Number.isFinite(result.serverNow)) {
+            offsetRef.current = result.serverNow - Date.now();
+          }
           setContext(result);
         }
         setStatus("connected");
@@ -138,12 +147,15 @@ export default function useGuestSession(event = "live") {
       unsubscribe = base44.entities.ShowState.subscribe((pushed) => {
         if (!pushed?.data || pushed.type === "delete") return;
         if (pushed.data.key !== key_wanted) return;
-        // A restart or a new question lands on the phone almost at once, and the
-        // read behind it skips the server's short cache so it is never stale.
-        syncSoon(80 + Math.random() * 170, true);
+        // The record that just arrived is the whole answer: the screen redraws
+        // from it — new question, closed vote, restart — without asking the
+        // server for anything at all.
+        setContext((current) =>
+          current ? { ...current, ...screenFromRecord(pushed.data, current) } : current,
+        );
       });
     } catch {
-      // the heartbeat's safety refresh still covers it
+      // the slow safety sync still covers a socket that never connected
     }
 
     const beat = window.setInterval(
@@ -163,11 +175,22 @@ export default function useGuestSession(event = "live") {
       syncRef.current();
     }, POLL_MS + Math.random() * 600);
 
+    // The question's own timer, run on the phone: a vote window that runs out is
+    // shut on screen at the same instant the server shuts it, with no request.
+    const clock = window.setInterval(() => {
+      setContext((current) => {
+        if (!current || current.votingStatus !== "open") return current;
+        const closesAt = Number(current.votingClosesAt) || 0;
+        if (!closesAt || Date.now() + offsetRef.current < closesAt) return current;
+        return { ...current, votingStatus: "closed", currentAward: null };
+      });
+    }, 2000);
+
     const onVisible = () => {
       if (document.visibilityState !== "visible") return;
       // Coming back to the page always re-reads, so a phone never shows a stale
       // screen until someone tells the guest to reload.
-      if (Date.now() - lastSyncRef.current > 4000) syncSoon(250);
+      if (Date.now() - lastSyncRef.current > 20000) syncSoon(250);
     };
     document.addEventListener("visibilitychange", onVisible);
 
@@ -176,6 +199,7 @@ export default function useGuestSession(event = "live") {
       document.removeEventListener("visibilitychange", onVisible);
       window.clearInterval(beat);
       window.clearInterval(poll);
+      window.clearInterval(clock);
       if (syncTimer.current) window.clearTimeout(syncTimer.current);
       unsubscribe();
     };

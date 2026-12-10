@@ -9,7 +9,7 @@ import { buildRehearsal, templateMap } from "@/lib/awards";
 import { clipFor } from "@/lib/backgrounds";
 import { base44 } from "@/api/base44Client";
 import { getShowState } from "@/lib/show-fns";
-import { phaseElapsedMs, showLineup } from "@/lib/showState";
+import { phaseElapsedMs, showLineup, toPublicState } from "@/lib/showState";
 import { REVEAL_FILL_MS } from "@/lib/reveal";
 
 /**
@@ -91,17 +91,24 @@ export default function ShowEngine({ bundle, settings, start }) {
       }
     };
     poll();
-    // The live subscription delivers a host tap instantly; this poll is the
-    // safety net that also carries the vote count.
-    const id = window.setInterval(poll, 3000);
+    // The live subscription delivers a host tap instantly, drawn from the pushed
+    // record. This slow poll only carries the vote count and who is in the room,
+    // so the screen costs a fraction of the reads it used to.
+    const id = window.setInterval(poll, 6000);
 
-    // A host tap lands on the screen at once instead of on the next poll.
+    // A host tap lands on the screen at once, without a database read behind it.
     let unsubscribe = () => {};
     try {
       unsubscribe = base44.entities.ShowState.subscribe((event) => {
         if (!event?.data || event.type === "delete") return;
         if (event.data.key !== "live") return;
-        poll();
+        setLive((current) => ({ ...current, state: toPublicState(event.data) }));
+        // A reveal saves fresh results, which the stage animates from the bundle.
+        const next = event.data.snapshot_id || "";
+        if (next !== snapshot.current) {
+          snapshot.current = next;
+          router.invalidate();
+        }
       });
     } catch {
       // the poll still covers it

@@ -101,13 +101,15 @@ function AdminWorkspace() {
       .catch(() => {});
   };
 
-  // Live guest and ballot counts while the event runs.
+  // Live guest and ballot counts while the event runs. The admin screen is not the
+  // show itself, so it reads slowly: the host console carries the fast clock.
   useEffect(() => {
     const id = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
       loadSummary()
         .then(setSummary)
         .catch(() => {});
-    }, 6000);
+    }, 15000);
     return () => window.clearInterval(id);
   }, [loadSummary]);
 

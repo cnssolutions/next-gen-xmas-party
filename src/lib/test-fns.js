@@ -2,7 +2,13 @@ import { createServerFn } from "@tanstack/react-start";
 import { setResponseStatus } from "@tanstack/react-start/server";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth-middleware";
-import { applyHostAction, readPeopleCached, readPresence, readStateCached } from "@/lib/show-fns";
+import {
+  applyHostAction,
+  readBallotsCached,
+  readPeopleCached,
+  readPresence,
+  readStateCached,
+} from "@/lib/show-fns";
 import { flushMetrics, forgetRun, peek } from "@/lib/metrics";
 
 const SIM = "sim";
@@ -18,9 +24,9 @@ let runId = "";
 let runAt = 0;
 
 async function findRun(base44) {
-  // The panel reads this every three seconds, so the row is remembered and read
+  // The panel reads this every few seconds, so the row is remembered and read
   // by id instead of querying the table each time.
-  if (runId && Date.now() - runAt < 5000) {
+  if (runId && Date.now() - runAt < 10000) {
     try {
       return await base44.entities.TestRun.get(runId);
     } catch {
@@ -136,18 +142,40 @@ export const testAction = createServerFn({ method: "POST" })
  * folded into the run row a few times a minute, so the panel shows one total
  * even when the load is spread over several instances.
  */
+/** The panel's own numbers, remembered briefly so watching them costs nothing. */
+const DIAG_TTL = 4000;
+let diagCache = { at: 0, value: null };
+
+/** What a rate-limit error is filed under, named the way the panel shows it. */
+const LIMIT_LABELS = [
+  ["lim_state", "Show state"],
+  ["lim_people", "Participants"],
+  ["lim_ballots", "Ballots"],
+  ["lim_results", "Results"],
+  ["lim_awards", "Lineup"],
+  ["lim_settings", "Settings"],
+  ["lim_media", "Stage media"],
+  ["lim_join", "Joining"],
+  ["lim_vote", "Votes"],
+  ["lim_beat", "Heartbeats"],
+  ["lim_run", "Diagnostics"],
+];
+
 export const getDiagnostics = createServerFn({ method: "GET" })
   .middleware([requireUser])
   .handler(async ({ context }) => {
     assertAdmin(context);
+    // Reading the panel must never be part of the load it is measuring.
+    if (diagCache.value && Date.now() - diagCache.at < DIAG_TTL) return diagCache.value;
     const base44 = context.getBase44().asServiceRole;
 
     await flushMetrics(base44);
 
-    const [run, people, state] = await Promise.all([
+    const [run, people, state, ballots] = await Promise.all([
       findRun(base44),
       readPeopleCached(base44, SIM),
       readStateCached(base44, SIM),
+      readBallotsCached(base44, SIM),
     ]);
     const presence = readPresence(people);
     const pending = peek();
@@ -156,13 +184,30 @@ export const getDiagnostics = createServerFn({ method: "GET" })
     const votesOk = sum("votes_ok");
     const voteMs = sum("vote_ms");
 
-    return {
+    // Counted the way the tally counts: one vote per device per question. A double
+    // tap shows up in the attempts and never in the counted votes.
+    const counted = new Set();
+    const currentUid = state?.current_award_uid || "";
+    let currentVotes = 0;
+    for (const ballot of ballots) {
+      const who = ballot.browser_key || ballot.id;
+      for (const pick of ballot.picks || []) {
+        if (!pick?.award_id) continue;
+        const oneVote = `${who}::${pick.award_id}`;
+        if (counted.has(oneVote)) continue;
+        counted.add(oneVote);
+        if (currentUid && pick.award_id === currentUid) currentVotes += 1;
+      }
+    }
+
+    const value = {
       run: {
         status: row.status || "idle",
         startedAt: row.started_at || "",
         endedAt: row.ended_at || "",
         joins: sum("joins"),
         joinFail: sum("join_fail"),
+        attempts: sum("attempts"),
         votesOk,
         votesFail: sum("votes_fail"),
         errors: sum("errors"),
@@ -173,8 +218,14 @@ export const getDiagnostics = createServerFn({ method: "GET" })
         avgMs: votesOk ? Math.round(voteMs / votesOk) : 0,
         maxMs: Math.max(Number(row.vote_max_ms) || 0, Number(pending.vote_max_ms) || 0),
       },
+      // Which endpoint was refused, so a run can name the cause and not just count it.
+      limits: LIMIT_LABELS.map(([key, label]) => ({ key, label, count: sum(key) })).filter(
+        (item) => item.count > 0,
+      ),
       active: presence.active,
       joined: presence.total,
+      uniqueVotes: counted.size,
+      currentVotes,
       state: {
         showKind: state?.show_kind === "live" ? "live" : "",
         votingStatus: state?.voting_status || "waiting",
@@ -182,4 +233,6 @@ export const getDiagnostics = createServerFn({ method: "GET" })
         index: Number(state?.index) || 0,
       },
     };
+    diagCache = { at: Date.now(), value };
+    return value;
   });

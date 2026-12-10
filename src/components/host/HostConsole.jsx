@@ -9,11 +9,15 @@ import HostRemote from "@/components/host/HostRemote";
 import MasterMusicControl from "@/components/admin/MasterMusicControl";
 import { getEventSettings } from "@/lib/server-fns";
 import { failureText, withRetry } from "@/lib/retry";
-import { phaseElapsedMs } from "@/lib/showState";
+import { phaseElapsedMs, toPublicState } from "@/lib/showState";
 import { phaseSeconds } from "@/lib/eventSettings";
+import { base44 } from "@/api/base44Client";
 
-/** The host screen refreshes this often; a missed poll is not a lost connection. */
-const POLL_MS = 3000;
+/**
+ * The host screen asks for the room's numbers this often. The show itself arrives
+ * over the live socket, so this poll only refreshes counts and names.
+ */
+const POLL_MS = 8000;
 
 const BTN =
   "rounded-xl px-4 py-3 text-xs font-semibold uppercase tracking-[0.14em] transition disabled:opacity-40";
@@ -27,6 +31,7 @@ export default function HostConsole() {
   const act = useServerFn(hostAction);
 
   const [summary, setSummary] = useState(null);
+  const [pushed, setPushed] = useState(null);
   const [settings, setSettings] = useState(null);
   const [busy, setBusy] = useState("");
   const [lastOk, setLastOk] = useState(0);
@@ -56,9 +61,24 @@ export default function HostConsole() {
     settingsFn().then((result) => setSettings(result.settings)).catch(() => {});
     const poll = window.setInterval(refresh, POLL_MS);
     const tick = window.setInterval(() => setNow(Date.now()), 500);
+
+    // The show state arrives over the live socket: the header, the preview and the
+    // auto-advance clock follow a tap without spending a database read.
+    let unsubscribe = () => {};
+    try {
+      unsubscribe = base44.entities.ShowState.subscribe((event) => {
+        if (!event?.data || event.type === "delete") return;
+        if (event.data.key !== "live") return;
+        setPushed(toPublicState(event.data));
+      });
+    } catch {
+      // the poll still covers it
+    }
+
     return () => {
       window.clearInterval(poll);
       window.clearInterval(tick);
+      unsubscribe();
     };
   }, [refresh, settingsFn]);
 
@@ -110,7 +130,8 @@ export default function HostConsole() {
     [act, refresh],
   );
 
-  const state = summary?.state;
+  // The pushed record is always the newest thing the server has written.
+  const state = pushed || summary?.state;
   const auto = settings?.mode === "timer";
 
   /* Auto mode: the host page advances the ceremony on the saved timings. */

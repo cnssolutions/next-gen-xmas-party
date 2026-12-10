@@ -4,9 +4,9 @@ import { z } from "zod";
 import { requireUser } from "@/lib/auth-middleware";
 import { normalizeSettings, DEFAULT_SETTINGS } from "@/lib/eventSettings";
 import { newId, rows, sortAwards, sortResults, voteShares } from "@/lib/awards";
-import { phaseElapsedMs, showLineup } from "@/lib/showState";
+import { STATE_DEFAULTS, phaseElapsedMs, showLineup, toPublicState } from "@/lib/showState";
 import { REVEAL_FILL_MS } from "@/lib/reveal";
-import { bump, flushMetrics, noteError, noteVote } from "@/lib/metrics";
+import { bump, flushMetrics, noteError, noteLimit, noteVote } from "@/lib/metrics";
 
 const STATE_KEY = "live";
 const SETTINGS_KEY = "main";
@@ -31,6 +31,20 @@ async function listAll(base44, entity, query = {}, limit = 1000) {
   return rows(result);
 }
 
+/**
+ * Every read and write goes through here. When the app's own per-minute
+ * allowance refuses a call, the refusal is filed against what was being fetched,
+ * so a load test can name the endpoint instead of only counting failures.
+ */
+async function track(ns, key, call) {
+  try {
+    return await call();
+  } catch (error) {
+    if (Number(error?.status) === 429) noteLimit(ns, key);
+    throw error;
+  }
+}
+
 async function readSettings(base44) {
   const list = await listAll(base44, "EventSettings", { config_key: SETTINGS_KEY }, 5);
   return list[0] ? normalizeSettings({ ...DEFAULT_SETTINGS, ...list[0] }) : DEFAULT_SETTINGS;
@@ -47,69 +61,24 @@ async function readState(base44, ns = "live") {
   const known = stateIds[ns];
   if (known) {
     try {
-      const record = await base44.entities.ShowState.get(known);
+      const record = await track(ns, "state", () => base44.entities.ShowState.get(known));
       if (record) return record;
     } catch (error) {
       if (error?.status !== 404) throw error;
       stateIds[ns] = "";
     }
   }
-  const list = await listAll(base44, "ShowState", { key: stateKeyOf(ns) }, 5);
+  const list = await track(ns, "state", () =>
+    listAll(base44, "ShowState", { key: stateKeyOf(ns) }, 5),
+  );
   stateIds[ns] = list[0]?.id || "";
   return list[0] || null;
 }
-
-const STATE_DEFAULTS = {
-  key: STATE_KEY,
-  voting_status: "waiting",
-  voting_mode: "live",
-  joining_open: true,
-  welcome_messages: true,
-  show_kind: "",
-  phase: "question",
-  index: 0,
-  current_award_uid: "",
-  paused: false,
-  phase_started_at: 0,
-  phase_offset_ms: 0,
-  music_muted: false,
-  music_paused: false,
-  music_stopped: false,
-  music_paused_at: 0,
-  music_shift_ms: 0,
-  snapshot_id: "",
-  bg_cue: "",
-};
 
 async function ensureState(base44, ns = "live") {
   const found = await readStateCached(base44, ns);
   if (found) return found;
   return base44.entities.ShowState.create({ ...STATE_DEFAULTS, key: stateKeyOf(ns) });
-}
-
-/** The show state as every screen sees it. No ballots, no names, no picks. */
-function toPublicState(record) {
-  const s = { ...STATE_DEFAULTS, ...(record || {}) };
-  return {
-    votingStatus: ["waiting", "open", "closed"].includes(s.voting_status) ? s.voting_status : "waiting",
-    votingMode: s.voting_mode === "pre" ? "pre" : "live",
-    joiningOpen: s.joining_open !== false,
-    welcomeMessages: s.welcome_messages !== false,
-    showKind: s.show_kind === "live" ? "live" : "",
-    phase: s.phase === "results" ? "results" : "question",
-    index: Number(s.index) || 0,
-    currentAwardUid: s.current_award_uid || "",
-    paused: !!s.paused,
-    phaseStartedAt: Number(s.phase_started_at) || 0,
-    phaseOffsetMs: Number(s.phase_offset_ms) || 0,
-    snapshotId: s.snapshot_id || "",
-    bgCue: s.bg_cue || "",
-    musicMuted: !!s.music_muted,
-    musicPaused: !!s.music_paused,
-    musicStopped: !!s.music_stopped,
-    musicPausedAt: Number(s.music_paused_at) || 0,
-    musicShiftMs: Number(s.music_shift_ms) || 0,
-  };
 }
 
 async function readAwards(base44) {
@@ -141,16 +110,20 @@ const RECENT_MS = 90000;
  * calls per minute for the whole app, so these windows are deliberately generous:
  * a host tap still lands instantly, because it clears the caches itself.
  */
-const PUBLIC_TTL = 1200;
-const STATE_TTL = 800;
-const PEOPLE_TTL = 5000;
-const BALLOTS_TTL = 3500;
+// Screens now learn about a change from the live socket, so these windows only
+// decide how often a screen that asks anyway costs a database call. Every one of
+// them is shared by the whole room, which is what keeps a full party inside the
+// app's per-minute allowance.
+const PUBLIC_TTL = 4000;
+const STATE_TTL = 4000;
+const PEOPLE_TTL = 8000;
+const BALLOTS_TTL = 10000;
 const AWARDS_TTL = 120000;
-const BUNDLE_TTL = 2000;
+const BUNDLE_TTL = 8000;
 const TEMPLATE_TTL = 120000;
 const ASSET_TTL = 120000;
 const VIDEOS_TTL = 120000;
-const RESULTS_TTL = 4000;
+const RESULTS_TTL = 15000;
 const LINEUP_TTL = 60000;
 const SETTINGS_TTL = 60000;
 let lineupCache = { at: 0, value: null };
@@ -221,7 +194,7 @@ async function readAwardsCached(base44) {
 async function readResultsCached(base44, ns = "live") {
   const held = slot(resultsCaches, ns);
   if (held.value && Date.now() - held.at < RESULTS_TTL) return held.value;
-  const list = await readResults(base44, ns);
+  const list = await track(ns, "results", () => readResults(base44, ns));
   held.at = Date.now();
   held.value = list;
   return list;
@@ -250,11 +223,24 @@ async function readSettingsCached(base44) {
   return settings;
 }
 
-/** The room's ballots, read once and shared by every screen polling at once. */
+/**
+ * The room's ballots, read once and shared by every screen polling at once.
+ * One row per device: a double tap can never put two rows on the table, so a
+ * guest's vote is counted once however many times it was sent.
+ */
 async function readBallotsCached(base44, ns = "live") {
   const held = slot(ballotsCaches, ns);
   if (held.value && Date.now() - held.at < BALLOTS_TTL) return held.value;
-  const list = await listAll(base44, "Ballot", scopeOf(ns), 3000);
+  const raw = await track(ns, "ballots", () => listAll(base44, "Ballot", scopeOf(ns), 3000));
+  const byDevice = new Map();
+  for (const row of raw) {
+    const key = row.browser_key || row.id;
+    const seen = byDevice.get(key);
+    if (!seen || String(row.updated_date || "") >= String(seen.updated_date || "")) {
+      byDevice.set(key, row);
+    }
+  }
+  const list = [...byDevice.values()];
   held.at = Date.now();
   held.value = list;
   return list;
@@ -264,7 +250,7 @@ async function readBallotsCached(base44, ns = "live") {
 async function readPeopleCached(base44, ns = "live") {
   const held = slot(peopleCaches, ns);
   if (held.value && Date.now() - held.at < PEOPLE_TTL) return held.value;
-  const list = await listAll(base44, "Participant", scopeOf(ns), 500);
+  const list = await track(ns, "people", () => listAll(base44, "Participant", scopeOf(ns), 500));
   held.at = Date.now();
   held.value = list;
   return list;
@@ -393,9 +379,11 @@ async function flushBeats(base44, force = false) {
   try {
     await Promise.all(
       [...groups].map(([ns, list]) =>
-        base44.entities.Participant.updateMany(
-          { ...scopeOf(ns), browser_key: { $in: list } },
-          { $set: { last_seen: new Date().toISOString() } },
+        track(ns, "beat", () =>
+          base44.entities.Participant.updateMany(
+            { ...scopeOf(ns), browser_key: { $in: list } },
+            { $set: { last_seen: new Date().toISOString() } },
+          ),
         ),
       ),
     );
@@ -541,6 +529,10 @@ async function buildGuestContext(base44, browserKey, ns = "live", fresh = false,
     votingMode: pub.votingMode,
     phase: pub.phase,
     welcomeMessages: pub.welcomeMessages,
+    // The phone closes voting on its own clock when the question's timer runs out,
+    // exactly as the server would, so the screen never waits for a poll.
+    votingClosesAt: closesAtFor(pub, settings),
+    serverNow: Date.now(),
   };
 
   const participant = await findParticipant(base44, browserKey, ns, hint);
@@ -553,6 +545,7 @@ async function buildGuestContext(base44, browserKey, ns = "live", fresh = false,
       currentAward: null,
       myPick: "",
       awards: [],
+      lineup: [],
       myPicks: {},
       ballotStatus: "none",
     };
@@ -562,17 +555,21 @@ async function buildGuestContext(base44, browserKey, ns = "live", fresh = false,
   const ballot = ballots.find((row) => row.browser_key === browserKey) || null;
   const picks = new Map((ballot?.picks || []).map((pick) => [pick.award_id, pick.nominee_id]));
 
+  // The lineup travels once, with the join. After that the phone draws every new
+  // question from the show state it is already receiving, so a question change
+  // costs no request at all.
+  const lineup = (await readLineup(base44)).map(publicAward);
+
   let currentAward = null;
   let awards = [];
   if (pub.votingStatus === "open") {
-    const lineup = await readLineup(base44);
     if (pub.votingMode === "live") {
       if (pub.phase === "question") {
-        const award = lineup.find((item) => item.uid === pub.currentAwardUid) || lineup[pub.index];
-        currentAward = award ? publicAward(award) : null;
+        currentAward =
+          lineup.find((item) => item.uid === pub.currentAwardUid) || lineup[pub.index] || null;
       }
     } else {
-      awards = lineup.map(publicAward);
+      awards = lineup;
     }
   }
 
@@ -583,6 +580,7 @@ async function buildGuestContext(base44, browserKey, ns = "live", fresh = false,
     currentAward,
     myPick: currentAward ? picks.get(currentAward.uid) || "" : "",
     awards,
+    lineup,
     myPicks: Object.fromEntries(picks),
     ballotStatus: ballot?.status || "none",
   };
@@ -631,13 +629,15 @@ export const joinEvent = createServerFn({ method: "POST" })
         return { ok: false, reason: "closed" };
       }
 
-      const created = await base44.entities.Participant.create({
-        browser_key: data.browser_key,
-        display_name: data.display_name,
-        namespace: ns,
-        joined_at: now,
-        last_seen: now,
-      });
+      const created = await track(ns, "join", () =>
+        base44.entities.Participant.create({
+          browser_key: data.browser_key,
+          display_name: data.display_name,
+          namespace: ns,
+          joined_at: now,
+          last_seen: now,
+        }),
+      );
       rememberJoin(created, ns);
       expireRoom(ns);
       bump(ns, "joins");
@@ -746,6 +746,9 @@ export const submitBallot = createServerFn({ method: "POST" })
     const base44 = context.getBase44().asServiceRole;
     const ns = nsOf(data.event);
     const startedAt = Date.now();
+    // Every attempt is counted, whether it lands or not, so the panel can tell
+    // how many taps the room made apart from how many votes were counted.
+    bump(ns, "attempts");
     try {
     // A vote is the busiest call of the night, so it reads only what it must and
     // leans on the shared room caches for everything else: one query per vote.
@@ -806,8 +809,11 @@ export const submitBallot = createServerFn({ method: "POST" })
       submitted_at: new Date().toISOString(),
     };
 
-    if (ballot) await base44.entities.Ballot.update(ballot.id, payload);
-    else await base44.entities.Ballot.create(payload);
+    if (ballot) {
+      await track(ns, "vote", () => base44.entities.Ballot.update(ballot.id, payload));
+    } else {
+      await track(ns, "vote", () => base44.entities.Ballot.create(payload));
+    }
     // The screen's "12 / 50 voted" counts this vote on the next poll.
     expireSlot(slot(ballotsCaches, ns));
     expireRoom(ns);
@@ -823,13 +829,25 @@ export const submitBallot = createServerFn({ method: "POST" })
 
 /* -------------------------------------------------------------- tally logic */
 
+/**
+ * The tally for one question. A device counts once per question however many
+ * times it tapped, and a duplicate row left by a double submit cannot inflate
+ * a result: the vote is idempotent at the point where it is counted.
+ */
 async function countPicks(base44, onlySubmitted, ns = "live") {
-  const ballots = await listAll(base44, "Ballot", scopeOf(ns), 3000);
+  const ballots = await track(ns, "ballots", () =>
+    listAll(base44, "Ballot", scopeOf(ns), 3000),
+  );
   const counts = new Map();
+  const counted = new Set();
   for (const ballot of ballots) {
     if (onlySubmitted && ballot.status !== "submitted") continue;
+    const who = ballot.browser_key || ballot.id;
     for (const pick of ballot.picks || []) {
       if (!pick?.award_id || !pick?.nominee_id) continue;
+      const oneVote = `${who}::${pick.award_id}`;
+      if (counted.has(oneVote)) continue;
+      counted.add(oneVote);
       const key = `${pick.award_id}::${pick.nominee_id}`;
       counts.set(key, (counts.get(key) || 0) + 1);
     }
@@ -1300,4 +1318,12 @@ export function forgetMediaCaches() {
 }
 
 /** The studio, lineup and test-event screens share these readers and caches. */
-export { forgetCaches, listAll, readAwards, readPeopleCached, readPresence, readStateCached };
+export {
+  forgetCaches,
+  listAll,
+  readAwards,
+  readBallotsCached,
+  readPeopleCached,
+  readPresence,
+  readStateCached,
+};

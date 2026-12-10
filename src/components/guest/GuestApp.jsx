@@ -45,10 +45,19 @@ export default function GuestApp({ settings, event = "live" }) {
           result.reason === "closed" ? "Voting just closed." : "That vote did not save. Tap again.",
         );
       } else {
-        // The answer is in: show it at once instead of waiting for the next poll.
-        updateContext((current) => (current ? { ...current, myPick: nomineeId } : current));
+        // The answer is in: the confirmation is drawn from the server's own reply,
+        // with no follow-up read behind it.
+        updateContext((current) =>
+          current
+            ? {
+                ...current,
+                myPick: nomineeId,
+                myPicks: { ...current.myPicks, [award.uid]: nomineeId },
+                ballotStatus: "submitted",
+              }
+            : current,
+        );
       }
-      refresh();
     } catch {
       setNotice("That vote did not save. Tap again.");
     } finally {
@@ -93,8 +102,9 @@ export default function GuestApp({ settings, event = "live" }) {
       );
       if (!result.ok) {
         setNotice(result.reason === "closed" ? "Pre-voting has closed." : "Nothing picked yet.");
+      } else {
+        updateContext((current) => (current ? { ...current, ballotStatus: "submitted" } : current));
       }
-      await refresh();
     } catch {
       setNotice("Your ballot did not send. Try again.");
     } finally {

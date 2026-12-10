@@ -38,7 +38,7 @@ export default function DiagnosticsSection() {
   // Only while this tab is open: the panel is the only reader.
   useEffect(() => {
     refresh();
-    const id = window.setInterval(refresh, 3000);
+    const id = window.setInterval(refresh, 5000);
     return () => window.clearInterval(id);
   }, [refresh]);
 
@@ -184,12 +184,23 @@ export default function DiagnosticsSection() {
 
       <SectionCard
         title="Live diagnostics"
-        description="Refreshes every 3 seconds while this tab is open."
+        description="Refreshes every 5 seconds while this tab is open, and costs almost nothing itself."
       >
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           <Stat label="Active participants" value={data?.active ?? "—"} tone="good" />
           <Stat label="Joined devices" value={data?.joined ?? "—"} />
-          <Stat label="Votes submitted" value={run_.votesOk ?? "—"} tone="good" />
+          <Stat
+            label="Vote submissions"
+            value={run_.attempts ?? "—"}
+            hint="every tap the server received"
+          />
+          <Stat
+            label="Counted votes"
+            value={data?.uniqueVotes ?? "—"}
+            tone="good"
+            hint="one per device per question"
+          />
+          <Stat label="Votes this question" value={data?.currentVotes ?? "—"} />
           <Stat label="Votes failed" value={run_.votesFail ?? "—"} tone={run_.votesFail ? "bad" : ""} />
           <Stat label="Request errors" value={run_.errors ?? "—"} tone={run_.errors ? "bad" : ""} />
           <Stat
@@ -207,6 +218,29 @@ export default function DiagnosticsSection() {
             value={run_.votesOk ? `${run_.avgMs} ms` : "—"}
             hint={run_.maxMs ? `slowest ${run_.maxMs} ms` : ""}
           />
+        </div>
+
+        <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
+          <p className="text-[10px] uppercase tracking-[0.16em] text-white/35">
+            Where a rate limit was hit
+          </p>
+          {data?.limits?.length ? (
+            <ul className="mt-2 space-y-1" data-testid="diagnostics-limits">
+              {data.limits.map((item) => (
+                <li
+                  key={item.key}
+                  className="flex items-center justify-between text-[11px] text-amber-300/90"
+                >
+                  <span>{item.label}</span>
+                  <span className="font-mono">{item.count}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-1 text-[11px] text-emerald-300/80" data-testid="diagnostics-limits">
+              None. No request was refused by the app's allowance.
+            </p>
+          )}
         </div>
         <div className="flex flex-wrap gap-4 text-[11px] text-white/35">
           <span>Guest joins: {run_.joins ?? 0}</span>

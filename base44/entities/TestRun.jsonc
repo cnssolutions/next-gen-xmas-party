@@ -36,6 +36,11 @@
       "type": "number",
       "default": 0
     },
+    "attempts": {
+      "type": "number",
+      "default": 0,
+      "description": "Every vote submission the server received, including refusals"
+    },
     "votes_ok": {
       "type": "number",
       "default": 0
@@ -53,6 +58,61 @@
       "type": "number",
       "default": 0,
       "description": "Requests refused because the app hit a rate limit (429)"
+    },
+    "lim_state": {
+      "type": "number",
+      "default": 0,
+      "description": "429s on the show state record"
+    },
+    "lim_people": {
+      "type": "number",
+      "default": 0,
+      "description": "429s listing participants"
+    },
+    "lim_ballots": {
+      "type": "number",
+      "default": 0,
+      "description": "429s listing ballots"
+    },
+    "lim_results": {
+      "type": "number",
+      "default": 0,
+      "description": "429s listing saved results"
+    },
+    "lim_awards": {
+      "type": "number",
+      "default": 0,
+      "description": "429s listing the lineup"
+    },
+    "lim_settings": {
+      "type": "number",
+      "default": 0,
+      "description": "429s reading event settings"
+    },
+    "lim_media": {
+      "type": "number",
+      "default": 0,
+      "description": "429s reading stage templates, artwork or background clips"
+    },
+    "lim_join": {
+      "type": "number",
+      "default": 0,
+      "description": "429s writing a guest joining"
+    },
+    "lim_vote": {
+      "type": "number",
+      "default": 0,
+      "description": "429s writing a ballot"
+    },
+    "lim_beat": {
+      "type": "number",
+      "default": 0,
+      "description": "429s writing presence heartbeats"
+    },
+    "lim_run": {
+      "type": "number",
+      "default": 0,
+      "description": "429s reading or writing these very counters"
     },
     "conn_fail": {
       "type": "number",

@@ -4,13 +4,35 @@
  * The numbers live in the server instance that served the request and are folded
  * into one TestRun row every few seconds, so a room spread over several server
  * instances still adds up to one honest total. Nothing here touches event data.
+ *
+ * Every database call that comes back refused because the app hit its own
+ * per-minute allowance is recorded against the thing that was being fetched, so
+ * a load test can name the endpoint instead of only counting failures.
  */
 
 const SIM = "sim";
 
+/** The buckets a rate-limit error is filed under, one per kind of database call. */
+const LIMIT_FIELDS = {
+  state: "lim_state",
+  people: "lim_people",
+  ballots: "lim_ballots",
+  results: "lim_results",
+  awards: "lim_awards",
+  settings: "lim_settings",
+  media: "lim_media",
+  join: "lim_join",
+  vote: "lim_vote",
+  beat: "lim_beat",
+  run: "lim_run",
+};
+
+const LIMIT_KEYS = Object.keys(LIMIT_FIELDS);
+
 const blank = () => ({
   joins: 0,
   join_fail: 0,
+  attempts: 0,
   votes_ok: 0,
   votes_fail: 0,
   errors: 0,
@@ -19,23 +41,13 @@ const blank = () => ({
   polls: 0,
   poll_fail: 0,
   vote_ms: 0,
-  vote_max_ms: 0,
+  ...Object.fromEntries(LIMIT_KEYS.map((key) => [LIMIT_FIELDS[key], 0])),
 });
 
-const INC = [
-  "joins",
-  "join_fail",
-  "votes_ok",
-  "votes_fail",
-  "errors",
-  "rate_limited",
-  "conn_fail",
-  "polls",
-  "poll_fail",
-  "vote_ms",
-];
+const INC = Object.keys(blank());
 
 let bucket = blank();
+let maxMs = 0;
 let flushAt = 0;
 let runId = "";
 
@@ -47,17 +59,28 @@ export function bump(ns, field, by = 1) {
   if (field in bucket) bucket[field] += by;
 }
 
+/**
+ * One database call came back as a 429. The label says what was being fetched,
+ * so the panel can point at the endpoint instead of a bare total.
+ */
+export function noteLimit(ns, key) {
+  if (!isTest(ns)) return;
+  bucket.rate_limited += 1;
+  bucket[LIMIT_FIELDS[key] || LIMIT_FIELDS.run] += 1;
+}
+
 export function noteVote(ns, ms, ok) {
   if (!isTest(ns)) return;
   if (ok) {
     bucket.votes_ok += 1;
     bucket.vote_ms += ms;
-    bucket.vote_max_ms = Math.max(bucket.vote_max_ms, ms);
+    maxMs = Math.max(maxMs, ms);
   } else {
     bucket.votes_fail += 1;
   }
 }
 
+/** A failed request that was not a rate limit; 429s are filed by noteLimit. */
 export function noteError(ns, error) {
   if (!isTest(ns)) return;
   if (Number(error?.status) === 429) bucket.rate_limited += 1;
@@ -66,7 +89,7 @@ export function noteError(ns, error) {
 
 /** What this instance is holding that has not reached the row yet. */
 export function peek() {
-  return { ...bucket };
+  return { ...bucket, vote_max_ms: maxMs };
 }
 
 async function findRunId(base44) {
@@ -88,7 +111,9 @@ export function forgetRun() {
  */
 export async function flushMetrics(base44, force = false) {
   const now = Date.now();
-  if (!force && now - flushAt < 6000) return;
+  // One write carries every counter, so this stays well inside the app's write
+  // allowance however many phones are on the page.
+  if (!force && now - flushAt < 10000) return;
   const pending = bucket;
   if (!INC.some((key) => pending[key])) return;
   flushAt = now;
@@ -101,6 +126,8 @@ export async function flushMetrics(base44, force = false) {
   }
 
   bucket = blank();
+  const pendingMax = maxMs;
+  maxMs = 0;
   const inc = {};
   for (const key of INC) if (pending[key]) inc[key] = pending[key];
 
@@ -109,14 +136,14 @@ export async function flushMetrics(base44, force = false) {
       { id },
       {
         $inc: inc,
-        $max: { vote_max_ms: pending.vote_max_ms },
+        $max: { vote_max_ms: pendingMax },
         $set: { updated_at: new Date().toISOString() },
       },
     );
   } catch {
     // Nothing is lost: the counters go back and the next flush tries again.
     for (const key of INC) bucket[key] += pending[key];
-    bucket.vote_max_ms = Math.max(bucket.vote_max_ms, pending.vote_max_ms);
+    maxMs = Math.max(maxMs, pendingMax);
     flushAt = 0;
   }
 }
