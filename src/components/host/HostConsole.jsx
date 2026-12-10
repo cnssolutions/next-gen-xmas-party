@@ -42,7 +42,7 @@ export default function HostConsole() {
   useEffect(() => {
     refresh();
     settingsFn().then((result) => setSettings(result.settings)).catch(() => {});
-    const poll = window.setInterval(refresh, 3000);
+    const poll = window.setInterval(refresh, 1500);
     const tick = window.setInterval(() => setNow(Date.now()), 500);
     return () => {
       window.clearInterval(poll);
@@ -96,11 +96,12 @@ export default function HostConsole() {
     const elapsed = phaseElapsedMs(state, now + offset.current);
     const total = phaseSeconds(settings, state.phase) * 1000;
 
-    if (state.phase === "question" && elapsed >= total) {
-      if (state.votingStatus === "open") {
+    if (state.phase === "question" && elapsed >= total && state.votingStatus !== "waiting") {
+      if (state.votingMode === "live" || state.votingStatus === "open") {
+        // Closing live voting also tallies and reveals, so the timer needs one tap.
         firing.current = Date.now();
         run("close_voting");
-      } else if (state.votingMode === "pre" && state.votingStatus === "closed") {
+      } else if (state.votingStatus === "closed") {
         firing.current = Date.now();
         run("reveal");
       }
@@ -142,6 +143,9 @@ export default function HostConsole() {
           presence={summary?.presence || null}
           now={now}
           offsetMs={offset.current}
+          votes={counts.current ?? 0}
+          voters={counts.active ?? 0}
+          votingClosesAt={summary?.votingClosesAt || 0}
         />
 
         <HostRemote state={state} busy={!!busy} onAction={run} />
@@ -160,7 +164,11 @@ export default function HostConsole() {
           />
           <Chip
             label={state?.votingMode === "pre" ? "Ballots in" : "Votes this question"}
-            value={String(state?.votingMode === "pre" ? counts.complete : counts.current)}
+            value={
+              state?.votingMode === "pre"
+                ? `${counts.complete ?? 0} / ${counts.active ?? 0}`
+                : `${counts.current ?? 0} / ${counts.active ?? 0}`
+            }
           />
           <Chip label="Joined in total" value={String(counts.joined)} />
           <Chip

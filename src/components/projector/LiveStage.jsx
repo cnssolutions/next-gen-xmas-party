@@ -1,6 +1,7 @@
 import CeremonyStage from "@/components/stage/CeremonyStage";
 import EventStage from "@/components/event/EventStage";
 import LiveJoinFeed from "@/components/projector/LiveJoinFeed";
+import VoteProgress from "@/components/projector/VoteProgress";
 import { templateMap } from "@/lib/awards";
 import { phaseElapsedMs, showLineup } from "@/lib/showState";
 import { REVEAL_FILL_MS } from "@/lib/reveal";
@@ -19,6 +20,9 @@ export default function LiveStage({
   offsetMs = 0,
   presence = null,
   recentJoins = [],
+  votes = 0,
+  voters = 0,
+  votingClosesAt = 0,
 }) {
   const cfg = settings || bundle?.settings || {};
   const lineup = showLineup(bundle?.awards || []);
@@ -56,6 +60,16 @@ export default function LiveStage({
           <div className="absolute right-3 top-3 rounded-full border border-white/20 bg-black/60 px-2.5 py-1 text-[9px] uppercase tracking-[0.2em] text-white/60">
             Paused
           </div>
+        ) : null}
+        {!onResults ? (
+          <VoteProgress
+            votes={votes}
+            voters={voters}
+            closesAt={votingClosesAt}
+            now={(now || Date.now()) + offsetMs}
+            accent={cfg.accent_color || "#c9a45f"}
+            closed={state.votingStatus === "closed"}
+          />
         ) : null}
       </div>
     );

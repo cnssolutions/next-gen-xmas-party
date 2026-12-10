@@ -6,6 +6,7 @@ import LiveStage from "@/components/projector/LiveStage";
 import useTimeline from "@/hooks/use-timeline";
 import { phaseSeconds } from "@/lib/eventSettings";
 import { buildRehearsal, templateMap } from "@/lib/awards";
+import { base44 } from "@/api/base44Client";
 import { getShowState } from "@/lib/show-fns";
 import { phaseElapsedMs, showLineup } from "@/lib/showState";
 import { REVEAL_FILL_MS } from "@/lib/reveal";
@@ -27,6 +28,9 @@ export default function ShowEngine({ bundle, settings, start }) {
     participants: 0,
     presence: null,
     recentJoins: [],
+    votes: 0,
+    voters: 0,
+    votingClosesAt: 0,
     serverNow: Date.now(),
   }));
   const [now, setNow] = useState(() => Date.now());
@@ -65,10 +69,24 @@ export default function ShowEngine({ bundle, settings, start }) {
       }
     };
     poll();
-    const id = window.setInterval(poll, 2000);
+    const id = window.setInterval(poll, 1000);
+
+    // A host tap lands on the screen at once instead of on the next poll.
+    let unsubscribe = () => {};
+    try {
+      unsubscribe = base44.entities.ShowState.subscribe((event) => {
+        if (!event?.data || event.type === "delete") return;
+        if (event.data.key !== "live") return;
+        poll();
+      });
+    } catch {
+      // the poll still covers it
+    }
+
     return () => {
       alive = false;
       window.clearInterval(id);
+      unsubscribe();
     };
   }, [loadState, router]);
 
@@ -248,6 +266,9 @@ export default function ShowEngine({ bundle, settings, start }) {
       offsetMs={offset.current}
       presence={live.presence || null}
       recentJoins={live.recentJoins || []}
+      votes={live.votes || 0}
+      voters={live.voters || 0}
+      votingClosesAt={live.votingClosesAt || 0}
     />
   );
 }

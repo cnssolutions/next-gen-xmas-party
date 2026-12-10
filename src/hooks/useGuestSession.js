@@ -7,7 +7,7 @@ import { getGuestContext, joinEvent, presenceBeat } from "@/lib/show-fns";
 /** How often a device says "still here". Jittered per device, so no bursts. */
 const BEAT_MS = 18000;
 /** How often the screen asks what the show is doing. A host tap lands here. */
-const POLL_MS = 4000;
+const POLL_MS = 2500;
 
 /**
  * The guest connection. One live subscription carries show changes, a cheap

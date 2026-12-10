@@ -7,7 +7,16 @@ import { getCeremonyBundle } from "@/lib/show-fns";
  * A small live copy of the projector screen. It redraws whenever the show
  * moves, so the host always knows exactly what the room is looking at.
  */
-export default function HostPreview({ state, settings, presence, now, offsetMs = 0 }) {
+export default function HostPreview({
+  state,
+  settings,
+  presence,
+  now,
+  offsetMs = 0,
+  votes = 0,
+  voters = 0,
+  votingClosesAt = 0,
+}) {
   const bundleFn = useServerFn(getCeremonyBundle);
   const [bundle, setBundle] = useState(null);
   const key = [
@@ -53,6 +62,9 @@ export default function HostPreview({ state, settings, presence, now, offsetMs =
               offsetMs={offsetMs}
               presence={presence}
               recentJoins={presence?.recent || []}
+              votes={votes}
+              voters={voters}
+              votingClosesAt={votingClosesAt}
             />
           </div>
         ) : (

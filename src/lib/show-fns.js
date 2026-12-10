@@ -110,15 +110,20 @@ const ACTIVE_MS = 75000;
 /** A welcome message only lives this long after the guest actually joined. */
 const RECENT_MS = 90000;
 /** Every screen's poll lands on this cache, so 50 phones cost one read. */
-const PUBLIC_TTL = 2000;
+const PUBLIC_TTL = 700;
 let publicCache = { at: 0, value: null };
 let stateCache = { at: 0, value: null };
 let lineupCache = { at: 0, value: null };
+let settingsCache = { at: 0, value: null };
+let ballotsCache = { at: 0, value: null };
+let peopleCache = { at: 0, value: null };
 
 function forgetCaches() {
   publicCache = { at: 0, value: null };
   stateCache = { at: 0, value: null };
   lineupCache = { at: 0, value: null };
+  ballotsCache = { at: 0, value: null };
+  peopleCache = { at: 0, value: null };
 }
 
 async function readStateCached(base44) {
@@ -133,6 +138,53 @@ async function readLineup(base44) {
   const lineup = showLineup(await readAwards(base44));
   lineupCache = { at: Date.now(), value: lineup };
   return lineup;
+}
+
+async function readSettingsCached(base44) {
+  if (settingsCache.value && Date.now() - settingsCache.at < 10000) return settingsCache.value;
+  const settings = await readSettings(base44);
+  settingsCache = { at: Date.now(), value: settings };
+  return settings;
+}
+
+/** The room's ballots, read once and shared by every screen polling at once. */
+async function readBallotsCached(base44) {
+  if (ballotsCache.value && Date.now() - ballotsCache.at < 1200) return ballotsCache.value;
+  const list = await listAll(base44, "Ballot", LIVE_QUERY, 3000);
+  ballotsCache = { at: Date.now(), value: list };
+  return list;
+}
+
+/** The room's devices, same idea: one read serves the host, the screen and the guests. */
+async function readPeopleCached(base44) {
+  if (peopleCache.value && Date.now() - peopleCache.at < 1200) return peopleCache.value;
+  const list = await listAll(base44, "Participant", LIVE_QUERY, 500);
+  peopleCache = { at: Date.now(), value: list };
+  return list;
+}
+
+/**
+ * In auto mode the question's own timer closes voting, so the deadline lives on
+ * the server and every screen flips at the same instant instead of waiting for
+ * the host page to notice. Manual mode leaves it to the host.
+ */
+function votingWindowMs(settings) {
+  return Math.max(3, Number(settings?.t_nominees) || 7) * 1000;
+}
+
+function closesAtFor(pub, settings) {
+  if (!settings || settings.mode !== "timer") return 0;
+  if (pub.paused) return 0;
+  if (pub.votingStatus !== "open" || pub.showKind !== "live" || pub.phase !== "question") return 0;
+  const started = Number(pub.phaseStartedAt) || 0;
+  if (!started) return 0;
+  return started + votingWindowMs(settings) - (Number(pub.phaseOffsetMs) || 0);
+}
+
+function effectiveState(pub, settings, now = Date.now()) {
+  const closesAt = closesAtFor(pub, settings);
+  if (closesAt && now >= closesAt) return { ...pub, votingStatus: "closed" };
+  return pub;
 }
 
 const seenMs = (row) => {
@@ -235,18 +287,35 @@ export const getShowState = createServerFn({ method: "GET" }).handler(async ({ c
   }
 
   const base44 = context.getBase44().asServiceRole;
-  const [state, people] = await Promise.all([
+  const [record, people, settings] = await Promise.all([
     readStateCached(base44),
-    listAll(base44, "Participant", LIVE_QUERY, 500),
+    readPeopleCached(base44),
+    readSettingsCached(base44),
   ]);
-  const pub = toPublicState(state);
+  const pub = effectiveState(toPublicState(record), settings);
   const presence = readPresence(people);
+
+  // How the room is doing on the question on air, so the big screen can show
+  // "12 / 50 voted" instead of nothing at all.
+  let votes = 0;
+  if (pub.votingStatus !== "waiting") {
+    const ballots = await readBallotsCached(base44);
+    votes =
+      pub.votingMode === "pre"
+        ? ballots.filter((ballot) => ballot.status === "submitted").length
+        : ballots.filter((ballot) =>
+            (ballot.picks || []).some((pick) => pick.award_id === pub.currentAwardUid),
+          ).length;
+  }
 
   const value = {
     state: pub,
     presence: pub.welcomeMessages ? presence : { ...presence, recent: [] },
     participants: presence.active,
     recentJoins: pub.welcomeMessages ? presence.recent : [],
+    votes,
+    voters: presence.active,
+    votingClosesAt: closesAtFor(pub, settings),
   };
   publicCache = { at: Date.now(), value };
   return { ...value, serverNow: Date.now() };
@@ -256,10 +325,23 @@ export const getShowState = createServerFn({ method: "GET" }).handler(async ({ c
 
 /** Everything one guest phone needs to draw its current screen. */
 async function buildGuestContext(base44, browserKey) {
-  const state = await readStateCached(base44);
-  const pub = toPublicState(state);
-  const participant = await findParticipant(base44, browserKey);
-  const ballot = participant ? await findBallot(base44, browserKey) : null;
+  const [state, settings] = await Promise.all([
+    readStateCached(base44),
+    readSettingsCached(base44),
+  ]);
+  const pub = effectiveState(toPublicState(state), settings);
+  // The room's rows are read once for everyone, so a full room of phones does
+  // not each cost a database read.
+  const [people, ballots] = await Promise.all([
+    readPeopleCached(base44),
+    readBallotsCached(base44),
+  ]);
+  const participant = browserKey
+    ? people.find((row) => row.browser_key === browserKey) || null
+    : null;
+  const ballot = participant
+    ? ballots.find((row) => row.browser_key === browserKey) || null
+    : null;
   const picks = new Map((ballot?.picks || []).map((pick) => [pick.award_id, pick.nominee_id]));
 
   let currentAward = null;
@@ -325,6 +407,8 @@ export const joinEvent = createServerFn({ method: "POST" })
         display_name: data.display_name,
         last_seen: now,
       });
+      peopleCache = { at: 0, value: null };
+      publicCache = { at: 0, value: null };
       return {
         ok: true,
         returning: true,
@@ -341,6 +425,7 @@ export const joinEvent = createServerFn({ method: "POST" })
       joined_at: now,
       last_seen: now,
     });
+    peopleCache = { at: 0, value: null };
     publicCache = { at: 0, value: null };
     return { ok: true, joined: true, context: await buildGuestContext(base44, data.browser_key) };
   });
@@ -364,6 +449,7 @@ export const renameGuest = createServerFn({ method: "POST" })
       display_name: name,
       last_seen: new Date().toISOString(),
     });
+    peopleCache = { at: 0, value: null };
     publicCache = { at: 0, value: null };
     return { ok: true, context: await buildGuestContext(base44, data.browser_key) };
   });
@@ -400,7 +486,8 @@ export const submitBallot = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     const base44 = context.getBase44().asServiceRole;
-    const pub = toPublicState(await readState(base44));
+    const settings = await readSettingsCached(base44);
+    const pub = effectiveState(toPublicState(await readState(base44)), settings);
     if (pub.votingStatus !== "open") return { ok: false, reason: "closed" };
 
     const participant = await findParticipant(base44, data.browser_key);
@@ -446,6 +533,9 @@ export const submitBallot = createServerFn({ method: "POST" })
 
     if (ballot) await base44.entities.Ballot.update(ballot.id, payload);
     else await base44.entities.Ballot.create(payload);
+    // The screen's "12 / 50 voted" counts this vote on the next poll.
+    ballotsCache = { at: 0, value: null };
+    publicCache = { at: 0, value: null };
 
     return { ok: true, count: picks.length, status };
   });
@@ -499,15 +589,16 @@ export const getHostSummary = createServerFn({ method: "GET" })
   .handler(async ({ context }) => {
     assertAdmin(context);
     const base44 = context.getBase44().asServiceRole;
-    const [state, participants, ballots, awards, results] = await Promise.all([
+    const [record, participants, ballots, awards, results, settings] = await Promise.all([
       // The host's own screen reads the state fresh, so a tap shows up at once.
       readState(base44),
-      listAll(base44, "Participant", LIVE_QUERY, 400),
-      listAll(base44, "Ballot", LIVE_QUERY, 3000),
+      readPeopleCached(base44),
+      readBallotsCached(base44),
       readAwards(base44),
       readResults(base44),
+      readSettingsCached(base44),
     ]);
-    const pub = toPublicState(state);
+    const pub = effectiveState(toPublicState(record), settings);
     const lineup = showLineup(awards);
     const currentUid = pub.currentAwardUid || lineup[pub.index]?.uid || "";
     const byKey = new Map(ballots.map((ballot) => [ballot.browser_key, ballot]));
@@ -517,6 +608,7 @@ export const getHostSummary = createServerFn({ method: "GET" })
     return {
       state: pub,
       serverNow: Date.now(),
+      votingClosesAt: closesAtFor(pub, settings),
       presence,
       counts: {
         active: presence.active,
