@@ -83,7 +83,9 @@ async function readState(base44, ns = "live") {
 }
 
 async function ensureState(base44, ns = "live") {
-  const found = await readStateCached(base44, ns);
+  // Straight from the row: a transition must never act on another instance's
+  // few-seconds-old copy of the show.
+  const found = await readState(base44, ns);
   if (found) return found;
   return base44.entities.ShowState.create({ ...STATE_DEFAULTS, key: stateKeyOf(ns) });
 }
@@ -252,6 +254,20 @@ async function readResultsCached(base44, ns = "live") {
 
 async function readStateCached(base44, ns = "live") {
   return shared(stateCaches, ns, STATE_TTL, () => readState(base44, ns));
+}
+
+/**
+ * A room of phones is served by more than one server instance, and each keeps its
+ * own short copy of the show. A host tap clears only the copy of the instance that
+ * handled it, so the others go on serving the show as it was a moment ago. That is
+ * why a question could be closed on one instance while another still had it open:
+ * anything that must not act on a stale show reads the row itself.
+ */
+function cacheState(ns, value) {
+  if (!value) return;
+  const held = slot(stateCaches, ns);
+  held.value = value;
+  held.at = Date.now();
 }
 
 async function readLineup(base44) {
@@ -963,10 +979,18 @@ export const submitBallot = createServerFn({ method: "POST" })
     ]);
     // The shared copy, not a fresh read: a host tap clears it, so a closed vote is
     // seen at once, while a room of 75 voting costs no extra read per tap.
-    const pub = effectiveState(toPublicState(await readStateCached(base44, ns)), settings);
+    let pub = effectiveState(toPublicState(await readStateCached(base44, ns)), settings);
     if (pub.votingStatus !== "open") {
-      noteVote(ns, Date.now() - startedAt, false);
-      return { ok: false, reason: "closed" };
+      // The tap that opened this question may have landed on another server
+      // instance, whose copy this one has not heard about yet. A guest is only
+      // told "closed" once the row itself says so.
+      const direct = await readState(base44, ns);
+      cacheState(ns, direct);
+      pub = effectiveState(toPublicState(direct), settings);
+      if (pub.votingStatus !== "open") {
+        noteVote(ns, Date.now() - startedAt, false);
+        return { ok: false, reason: "closed" };
+      }
     }
 
     const participant = await findParticipant(base44, data.browser_key, ns, true);
@@ -1191,7 +1215,24 @@ export const hostAction = createServerFn({ method: "POST" })
  * The host's actions themselves, free of any auth so the exact same code can be
  * rehearsed and tested: the handler above only decides who may press the button.
  */
-export const applyHostAction = (async (base44, action, value, ns = "live") => {
+/**
+ * Two taps can never be in flight at once for the same event: each action waits
+ * for the one before it, so a transition can never interleave with another and
+ * skip or repeat a question.
+ */
+const actionChains = new Map();
+
+function serialize(ns, work) {
+  const previous = actionChains.get(ns) || Promise.resolve();
+  const next = previous.then(work, work);
+  actionChains.set(
+    ns,
+    next.catch(() => {}),
+  );
+  return next;
+}
+
+const applyHostActionNow = (async (base44, action, value, ns = "live") => {
     const state = await ensureState(base44, ns);
     const current = toPublicState(state);
     const now = Date.now();
@@ -1245,6 +1286,14 @@ export const applyHostAction = (async (base44, action, value, ns = "live") => {
         if (current.votingMode === "live") {
           const award = lineup.find((item) => item.uid === current.currentAwardUid) || lineup[current.index];
           if (!award) return { ok: false, reason: "no_awards" };
+          // Closing the same question twice must never tally it twice.
+          if (
+            current.votingStatus === "closed" &&
+            current.currentAwardUid === award.uid &&
+            current.snapshotId
+          ) {
+            return { ok: true, message: "Voting is already closed.", state: current };
+          }
           // Every tap the room made is written before it is counted. If that write
           // still fails the votes stay in the buffer, and the tally below reads the
           // buffer too — so closing never discards a valid submission.
@@ -1303,7 +1352,12 @@ export const applyHostAction = (async (base44, action, value, ns = "live") => {
       case "back": {
         if (!lineup.length) return { ok: false, reason: "no_awards" };
         const step = action === "next" ? 1 : -1;
-        const index = Math.max(0, Math.min(lineup.length - 1, current.index + step));
+        // The question on air decides where the show goes. A remembered index can
+        // be a step behind after a slow tap, and stepping from it would skip or
+        // repeat a question.
+        const onAir = lineup.findIndex((item) => item.uid === current.currentAwardUid);
+        const from = onAir >= 0 ? onAir : Math.min(current.index, lineup.length - 1);
+        const index = Math.max(0, Math.min(lineup.length - 1, from + step));
         const award = lineup[index];
         Object.assign(patch, {
           index,
@@ -1516,8 +1570,15 @@ export const applyHostAction = (async (base44, action, value, ns = "live") => {
       key: stateKeyOf(ns),
     });
     forgetCaches();
+    // This instance now serves the show it just wrote, instead of waiting for the
+    // next read to notice it.
+    cacheState(ns, updated);
     return { ok: true, message, state: toPublicState(updated) };
   });
+
+/** Every host action, one at a time per event. */
+export const applyHostAction = (base44, action, value, ns = "live") =>
+  serialize(ns, () => applyHostActionNow(base44, action, value, ns));
 
 /* ------------------------------------------------------------------- media */
 
@@ -1543,5 +1604,6 @@ export {
   readBallotsCached,
   readPeopleCached,
   readPresence,
+  readState,
   readStateCached,
 };

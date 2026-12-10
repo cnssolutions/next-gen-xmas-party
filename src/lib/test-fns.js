@@ -4,11 +4,12 @@ import { z } from "zod";
 import { requireUser } from "@/lib/auth-middleware";
 import {
   applyHostAction,
+  listAll,
   readAwardsCached,
   readBallotsCached,
   readPeopleCached,
   readPresence,
-  readStateCached,
+  readState,
 } from "@/lib/show-fns";
 import { showLineup, toPublicState } from "@/lib/showState";
 import { flushMetrics, forgetRun, peek, resetMetrics, zeroCounters } from "@/lib/metrics";
@@ -298,14 +299,17 @@ async function ensureRun(base44) {
   return created;
 }
 
-let loadStatusCache = { at: 0, value: null };
-
-/** Everything the virtual guests need: the test show, and the question on air. */
+/**
+ * Everything the virtual guests need: the test show, and the question on air.
+ *
+ * The show is read straight from its row. A short copy here is what let the runner
+ * vote into a question it thought was still the last one, and stop two questions
+ * into a 23-question show.
+ */
 async function loadStatus(base44) {
-  if (loadStatusCache.value && Date.now() - loadStatusCache.at < 1200) return loadStatusCache.value;
   const run = await readRunFresh(base44);
   const [state, awards, people] = await Promise.all([
-    readStateCached(base44, SIM),
+    readState(base44, SIM),
     readAwardsCached(base44),
     readPeopleCached(base44, SIM),
   ]);
