@@ -67,7 +67,16 @@ export default function HostConsole() {
         return;
       setBusy(action);
       try {
-        const result = await act({ data: { action, value } });
+        let result;
+        try {
+          result = await act({ data: { action, value } });
+        } catch (error) {
+          // A dropped request must never end the run: restarting is safe to
+          // repeat, so one silent retry covers a lost connection or a cold start.
+          if (action !== "restart") throw error;
+          await new Promise((resolve) => window.setTimeout(resolve, 600));
+          result = await act({ data: { action, value } });
+        }
         if (result?.ok === false) {
           toast.error(
             result.reason === "no_awards" ? "Add questions in Admin first." : "That did not work.",
@@ -77,7 +86,11 @@ export default function HostConsole() {
         }
         await refresh();
       } catch {
-        toast.error("No answer from the server. Check the connection and tap again.");
+        toast.error(
+          action === "restart"
+            ? "Restart did not reach the server. Tap Restart game again."
+            : "No answer from the server. Check the connection and tap again.",
+        );
       } finally {
         setBusy("");
       }
