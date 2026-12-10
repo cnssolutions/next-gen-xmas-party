@@ -71,9 +71,19 @@ const p95 = (list) => {
   return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))];
 };
 
-export function createLoadTest({ count, mode = "accelerated", call, guests: api, onUpdate }) {
+export function createLoadTest({
+  count,
+  mode = "accelerated",
+  call,
+  guests: api,
+  onUpdate,
+  resume = null,
+  onCheckpoint = null,
+}) {
   const cfg = MODES[mode] || MODES.accelerated;
-  const tag = Math.random().toString(36).slice(2, 8);
+  // A resumed run keeps the same guests and the same server-side event, so the
+  // ballots already saved stay those rows instead of a second run's.
+  const tag = resume?.tag || Math.random().toString(36).slice(2, 8);
   const stats = {
     joinOk: 0,
     joinFail: 0,
@@ -102,15 +112,34 @@ export function createLoadTest({ count, mode = "accelerated", call, guests: api,
     missingVotes: 0,
     complete: false,
   };
+  // Counters and timings carry across the refresh, so the panel reports the whole
+  // run rather than only the part after it resumed.
+  if (resume?.stats) Object.assign(stats, resume.stats);
+  stats.verify = null;
+  stats.reads = null;
 
-  const guests = Array.from({ length: count }, (_, index) => ({
-    key: `sim-${tag}-${index + 1}`,
-    name: `Bot ${String(index + 1).padStart(3, "0")}`,
-    idx: index,
-    joined: false,
-    settled: false,
-    voted: new Set(),
-  }));
+  const guests = resume?.guests?.length
+    ? resume.guests.map((saved, index) => ({
+        key: saved.key,
+        name: saved.name,
+        idx: index,
+        joined: !!saved.joined,
+        settled: !!saved.joined,
+        runId: saved.runId || "",
+        voted: new Set(Object.keys(saved.picks || {})),
+        picks: { ...(saved.picks || {}) },
+      }))
+    : Array.from({ length: count }, (_, index) => ({
+        key: `sim-${tag}-${index + 1}`,
+        name: `Bot ${String(index + 1).padStart(3, "0")}`,
+        idx: index,
+        joined: false,
+        settled: false,
+        runId: "",
+        voted: new Set(),
+        picks: {},
+      }));
+  const guestCount = guests.length;
 
   let stopped = false;
   let stoppedEarly = false;
@@ -118,6 +147,10 @@ export function createLoadTest({ count, mode = "accelerated", call, guests: api,
   let stage = "Starting…";
   let round = 0;
   let total = 0;
+  let runId = resume?.runId || "";
+  // Questions whose tally is saved. A resumed run starts with these already done,
+  // so no question is ever played or voted twice.
+  const answered = new Set(resume?.answered || []);
   let dirty = true;
   let statusAt = 0;
   let statusValue = null;
@@ -132,6 +165,60 @@ export function createLoadTest({ count, mode = "accelerated", call, guests: api,
     dirty = true;
   };
 
+  /**
+   * The run's own recovery record: who is in the room, which questions are done
+   * and which votes the server confirmed. Written at most once a second while the
+   * run works, and immediately at every step that must never be repeated.
+   */
+  let cpTimer = null;
+  let cpAt = 0;
+  function saveProgress(force = false) {
+    if (!onCheckpoint) return;
+    const write = () => {
+      cpTimer = null;
+      cpAt = Date.now();
+      onCheckpoint({
+        v: 1,
+        savedAt: new Date().toISOString(),
+        tag,
+        count: guestCount,
+        mode,
+        runId,
+        stage,
+        round,
+        total,
+        answered: [...answered],
+        guests: guests.map((guest) => ({
+          key: guest.key,
+          name: guest.name,
+          joined: guest.joined,
+          runId: guest.runId || "",
+          picks: { ...guest.picks },
+        })),
+        stats: {
+          ...stats,
+          joinMs: stats.joinMs.slice(-2000),
+          voteMs: stats.voteMs.slice(-2000),
+          pollMs: stats.pollMs.slice(-2000),
+          failures: stats.failures.slice(-40),
+          shortQuestions: stats.shortQuestions.slice(-40),
+          verify: null,
+          reads: null,
+        },
+      });
+    };
+    if (cpTimer) {
+      if (!force) return;
+      clearTimeout(cpTimer);
+      cpTimer = null;
+    }
+    if (force) {
+      write();
+      return;
+    }
+    cpTimer = setTimeout(write, Math.max(0, 1200 - (Date.now() - cpAt)));
+  }
+
   function snapshot() {
     return {
       running: !stopped,
@@ -139,7 +226,8 @@ export function createLoadTest({ count, mode = "accelerated", call, guests: api,
       stage,
       mode: cfg.label,
       voteWindowMs: cfg.voteWindowMs || 0,
-      count,
+      count: guestCount,
+      resumed: !!resume,
       joined: guests.filter((guest) => guest.joined).length,
       sent: guests.reduce((sum, guest) => sum + guest.voted.size, 0),
       joinOk: stats.joinOk,
@@ -222,7 +310,7 @@ export function createLoadTest({ count, mode = "accelerated", call, guests: api,
     return result;
   }
 
-  function finish(reason, early = false) {
+  function finish(reason, early = false, keep = false) {
     if (stopped) return;
     if (reason) stage = reason;
     // A run that was stopped did not finish its questions: the panel says so,
@@ -231,14 +319,24 @@ export function createLoadTest({ count, mode = "accelerated", call, guests: api,
     finished = true;
     stopped = true;
     clearInterval(ticker);
+    if (cpTimer) {
+      clearTimeout(cpTimer);
+      cpTimer = null;
+    }
+    // A finished run has nothing left to resume. A tab that is going away keeps
+    // its record, which is exactly what a refresh needs to pick the run up.
+    if (!keep && onCheckpoint) onCheckpoint(null);
     onUpdate(snapshot());
   }
 
   /** One guest, for the whole run: join once, then beat and sync like a phone. */
   async function runGuest(guest, index) {
+    // A resumed run already has most of its guests in the room: those keep their
+    // presence loop, and only the missing ones join again.
+    if (guest.joined) return guestLoop(guest);
     // Realistic runs spread arrivals across the join window; the stress run
     // keeps its fixed gap.
-    const gap = cfg.joinWindowMs ? cfg.joinWindowMs / count : JOIN_GAP_MS;
+    const gap = resume ? 400 : cfg.joinWindowMs ? cfg.joinWindowMs / guestCount : JOIN_GAP_MS;
     await sleep(index * gap);
     if (stopped) {
       guest.settled = true;
@@ -262,7 +360,8 @@ export function createLoadTest({ count, mode = "accelerated", call, guests: api,
     guest.settled = true;
     if (join) {
       guest.joined = true;
-      guest.runId = join.value.context?.runId;
+      guest.runId = join.value.context?.runId || "";
+      runId = guest.runId || runId;
       stats.joinOk += 1;
       stats.joinMs.push(join.ms);
     } else {
@@ -270,8 +369,15 @@ export function createLoadTest({ count, mode = "accelerated", call, guests: api,
       recordFailure("join", 0, `${guest.name} could not join`, 0);
     }
     mark();
+    // The identity is written down the moment the room accepts it, so a refresh
+    // rejoins the same device instead of inventing a new guest.
+    saveProgress(true);
     if (!guest.joined) return;
+    return guestLoop(guest);
+  }
 
+  /** Presence and screen sync, the way a phone in the room keeps them. */
+  async function guestLoop(guest) {
     // A realistic room never beats in step: each phone starts on its own offset
     // and drifts, so heartbeats and reconnects stay spread out.
     let beatAt = Date.now() + (cfg.jitter ? Math.random() * BEAT_MS : 0);
@@ -304,6 +410,20 @@ export function createLoadTest({ count, mode = "accelerated", call, guests: api,
     }
   }
 
+  /** Asks the room what this device already has saved for the question. */
+  async function confirmPick(guest, award) {
+    const seen = await timed(() =>
+      api.poll({ data: { browser_key: guest.key, hint: true, event: "test" } }),
+    );
+    const pick = seen.ok ? seen.value?.myPicks?.[award.uid] : "";
+    if (!pick) return false;
+    guest.picks[award.uid] = pick;
+    guest.voted.add(award.uid);
+    stats.votesOk += 1;
+    saveProgress(true);
+    return true;
+  }
+
   async function castVote(guest, award, index) {
     const nominee = award.nominees[Math.floor(Math.random() * award.nominees.length)];
     if (!nominee) return;
@@ -327,6 +447,10 @@ export function createLoadTest({ count, mode = "accelerated", call, guests: api,
     // The server answered and said no. That is a refusal with a reason, not an
     // error, and it is reported as what it is.
     if (!result.value?.ok) {
+      // On a resumed run a vote the room already holds comes back as "empty": the
+      // ballot has this question's pick and refuses a second one. That is a
+      // confirmed vote, so the guest is caught up instead of counted missing.
+      if (resume && result.value?.reason === "empty" && (await confirmPick(guest, award))) return;
       stats.votesFail += 1;
       stats.votesRefused += 1;
       const reason = result.value?.reason || "unknown";
@@ -337,8 +461,10 @@ export function createLoadTest({ count, mode = "accelerated", call, guests: api,
     }
 
     guest.voted.add(award.uid);
+    guest.picks[award.uid] = nominee.id;
     stats.votesOk += 1;
     stats.voteMs.push(result.ms);
+    saveProgress();
 
     // A second tap, the way a guest does when the first looks slow. The server
     // must merge it and count the vote once. The stress run taps one in five; a
@@ -453,7 +579,7 @@ export function createLoadTest({ count, mode = "accelerated", call, guests: api,
   }
 
   async function orchestrate() {
-    stage = "Checking the test event…";
+    stage = resume ? "Checking the interrupted run…" : "Checking the test event…";
     mark();
 
     const first = await readStatus(true);
@@ -466,11 +592,28 @@ export function createLoadTest({ count, mode = "accelerated", call, guests: api,
       return;
     }
 
-    stage = "Emptying the test event…";
-    mark();
-    const prepared = await command({ action: "clear_event", expected: count });
-    if (prepared?.ok === false) throw new Error(`Preparing the run was refused: ${prepared.reason}`);
-    await command({ action: "set_joining" });
+    if (resume) {
+      // The record belongs to one server-side event. If that event was reset in
+      // the meantime its ballots are gone, so the record cannot be trusted.
+      if (resume.runId && first.runId && resume.runId !== first.runId) {
+        finish("The test event was reset after this run started, so it cannot be resumed.");
+        return;
+      }
+      if (answered.size >= first.total) {
+        // Every question is already played; the show is only left on its last screen.
+        await timed(() => command({ action: "end" }));
+        finish("This run already finished all its questions.");
+        return;
+      }
+      total = first.total;
+      runId = first.runId || resume.runId || "";
+    } else {
+      stage = "Emptying the test event…";
+      mark();
+      const prepared = await command({ action: "clear_event", expected: guestCount });
+      if (prepared?.ok === false) throw new Error(`Preparing the run was refused: ${prepared.reason}`);
+      await command({ action: "set_joining" });
+    }
 
     const beginShow = async () => {
       const started = await command({ action: "start_live" });
@@ -487,22 +630,33 @@ export function createLoadTest({ count, mode = "accelerated", call, guests: api,
 
     // A realistic room fills up before the ceremony begins; the stress run opens
     // the show at once and joins underneath it.
-    if (!cfg.joinFirst && !(await beginShow())) return;
+    if (!resume && !cfg.joinFirst && !(await beginShow())) return;
 
     // Do not launch even the first guest until clearing the previous run has finished.
     loops = guests.map((guest, index) => runGuest(guest, index));
-    stage = cfg.joinFirst
-      ? `Guests arriving — ${count} joining over ${Math.round(cfg.joinWindowMs / 1000)} seconds…`
-      : `Joining ${count} virtual guests…`;
+    const stillIn = guests.filter((guest) => guest.joined).length;
+    stage = resume
+      ? `Resuming — ${stillIn} of ${guestCount} guests are still in the room…`
+      : cfg.joinFirst
+        ? `Guests arriving — ${guestCount} joining over ${Math.round(cfg.joinWindowMs / 1000)} seconds…`
+        : `Joining ${guestCount} virtual guests…`;
     mark();
+    saveProgress(true);
     const joinDeadline =
-      Date.now() + Math.max(30000, (cfg.joinWindowMs || count * JOIN_GAP_MS) + 45000);
+      Date.now() + Math.max(30000, (cfg.joinWindowMs || guestCount * JOIN_GAP_MS) + 45000);
     while (!stopped && Date.now() < joinDeadline && !guests.every((guest) => guest.settled)) {
       await sleep(500);
     }
     if (stopped) return;
 
-    if (cfg.joinFirst) {
+    // On a resumed run the show is already on screen unless the tab went away
+    // during the arrivals, and then it starts now from the first question.
+    const live = resume ? !!(await readStatus(true))?.show : false;
+    if (resume ? !live : cfg.joinFirst) {
+      if (resume && answered.size > 0) {
+        finish("The test show was stopped, so this run cannot be resumed.");
+        return;
+      }
       stage = "Everyone is in — starting the ceremony…";
       mark();
       if (!(await beginShow())) return;
@@ -510,25 +664,47 @@ export function createLoadTest({ count, mode = "accelerated", call, guests: api,
 
     const open = await readStatus(true);
     total = open?.total || 0;
+    runId = open?.runId || runId;
 
     // One pass through the lineup: the same open, close, tally and next the host
-    // presses on the night.
-    const answered = new Set();
-    for (let step = 0; step < (total || 40) && !stopped; step += 1) {
-      let now = await readStatus(true);
+    // presses on the night. A resumed run starts from the question the show is
+    // actually sitting on, and never re-opens one it already closed.
+    const guardLimit = (total || 40) * 2 + 6;
+    let guard = 0;
+    while (!stopped && answered.size < total && guard < guardLimit) {
+      guard += 1;
+      const now = await readStatus(true);
       if (!now?.enabled) {
         finish("Stopped by the host.");
         return;
       }
       if (!now.award) break;
-      if (answered.has(now.award.uid)) {
-        // The advance may still be landing; one more look decides it.
-        await sleep(700);
-        now = await readStatus(true);
-        if (!now?.award || answered.has(now.award.uid)) break;
+      if (!now.show) {
+        finish("The test show was stopped, so this run cannot be resumed.");
+        return;
       }
-      answered.add(now.award.uid);
-      round = answered.size;
+
+      // This question's tally is already saved — the show was still sitting on it
+      // when the tab went away. Advance past it instead of voting it again.
+      if (answered.has(now.award.uid) || now.phase === "results") {
+        answered.add(now.award.uid);
+        saveProgress(true);
+        if (answered.size >= total) break;
+        const advanced = await timed(() => command({ action: "next", award_uid: now.award.uid }));
+        if (!advanced.ok || advanced.value?.ok === false) {
+          recordFailure(
+            "next",
+            advanced.error?.status,
+            advanced.ok ? advanced.value?.reason : messageOf(advanced.error),
+            advanced.ms,
+          );
+          break;
+        }
+        await sleep(600);
+        continue;
+      }
+
+      round = answered.size + 1;
 
       // A question is never voted into while it reads as closed: the show is put
       // on this question first, so no guest is refused over a stale show.
@@ -549,6 +725,7 @@ export function createLoadTest({ count, mode = "accelerated", call, guests: api,
 
       stage = `Voting — question ${round} of ${total || round}`;
       mark();
+      saveProgress();
       const openedAt = Date.now();
       // Realistic: guests tap at their own moment inside a twenty-second window.
       // Accelerated: everyone answers at once, then stragglers are retried.
@@ -578,9 +755,15 @@ export function createLoadTest({ count, mode = "accelerated", call, guests: api,
         finish(`Closing the question was refused (${closed.value.reason}).`);
         return;
       }
+
+      // The tally is saved on the server: from here a refresh advances past this
+      // question instead of playing or voting it a second time.
+      answered.add(now.award.uid);
+      saveProgress(true);
+
       if (cfg.voteWindowMs) {
         // Results animation, time on screen, then a beat before the next one.
-        if (step + 1 < total) {
+        if (answered.size < total) {
           stage = `Results on screen — next question in ${Math.round(cfg.resultsPauseMs / 1000)} seconds`;
           mark();
           await sleepWithStop(cfg.resultsPauseMs);
@@ -591,9 +774,8 @@ export function createLoadTest({ count, mode = "accelerated", call, guests: api,
         await sleep(2000);
       }
       if (stopped) return;
-      const moved = step + 1 < total
-        ? await timed(() => command({ action: "next", award_uid: now.award.uid }))
-        : { ok: true, value: { ok: true } };
+      if (answered.size >= total) break;
+      const moved = await timed(() => command({ action: "next", award_uid: now.award.uid }));
       if (!moved.ok || moved.value?.ok === false) {
         recordFailure(
           "next",
@@ -626,8 +808,8 @@ export function createLoadTest({ count, mode = "accelerated", call, guests: api,
     // and the saved ballots agreeing with the room.
     stats.complete =
       !!stats.verify?.pass && answered.size === total && !stats.missingVotes &&
-      stats.verify.expected === count && stats.verify.savedVotes === stats.votesOk &&
-      stats.verify.savedVotes === count * total;
+      stats.verify.expected === guestCount && stats.verify.savedVotes === stats.votesOk &&
+      stats.verify.savedVotes === guestCount * total;
     finish(
       stats.complete
         ? `Run complete — all ${answered.size} questions verified.`
@@ -676,8 +858,8 @@ export function createLoadTest({ count, mode = "accelerated", call, guests: api,
     }
   }
 
-  function stop() {
-    finish("Stopped.", true);
+  function stop({ keep = false } = {}) {
+    finish("Stopped.", true, keep);
   }
 
   return { start, stop, snapshot };

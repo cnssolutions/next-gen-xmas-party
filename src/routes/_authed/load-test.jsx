@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { SectionCard } from "@/components/admin/AdminFields";
 import GuestPicker from "@/components/loadtest/GuestPicker";
 import ModePicker from "@/components/loadtest/ModePicker";
+import ResumeBanner from "@/components/loadtest/ResumeBanner";
 import RunProgress from "@/components/loadtest/RunProgress";
 import useLoadTest from "@/hooks/useLoadTest";
 import {
@@ -58,7 +59,8 @@ function LoadTestWorkspace() {
   const diag = useServerFn(getDiagnostics);
 
   const call = useCallback((payload) => act({ data: payload.data }), [act]);
-  const { count, setCount, mode, setMode, snap, running, start, stop } = useLoadTest(call);
+  const { count, setCount, mode, setMode, snap, running, saved, start, resume, discard, stop } =
+    useLoadTest(call);
 
   const [gate, setGate] = useState(null);
   const [server, setServer] = useState(null);
@@ -138,6 +140,14 @@ function LoadTestWorkspace() {
     start();
   };
 
+  const onResume = () => {
+    if (!enabled) {
+      toast.error("Switch the simulation on first.");
+      return;
+    }
+    resume();
+  };
+
   return (
     <main className="min-h-screen bg-[#0a1712] pb-20">
       <div className="sticky top-0 z-20 border-b border-white/10 bg-[#0a1712]/92 backdrop-blur">
@@ -207,6 +217,12 @@ function LoadTestWorkspace() {
           title="Run the simulation"
           description="One browser tab opens every virtual guest. Each one joins, beats, syncs and votes through the same public calls a phone uses."
         >
+          <ResumeBanner
+            saved={running ? null : saved}
+            onResume={onResume}
+            onDiscard={discard}
+            disabled={running || !enabled}
+          />
           <ModePicker value={mode} onChange={setMode} disabled={running} />
           <GuestPicker value={count} onChange={setCount} disabled={running} />
           <div className="flex flex-wrap items-center gap-2">
