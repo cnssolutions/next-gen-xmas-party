@@ -1,6 +1,5 @@
-import { useMemo } from "react";
 import { Image } from "@/components/ui/image";
-import { REVEAL_FILL_MS, buildRevealPlan, fillAt } from "@/lib/reveal";
+import { REVEAL_FILL_MS, fillAt } from "@/lib/reveal";
 
 const GAP = 1.2;
 const cqh = (value) => `${((Number(value) || 0) / 1080) * 100}cqh`;
@@ -12,10 +11,11 @@ function share(votes, total) {
 
 /**
  * One stocking per nominee: the empty art with the full art clipped from the
- * bottom to that nominee's share. With `revealMs` the fill follows the seeded
- * plan and the numbers count up; without it (Admin preview) it shows the
- * finished result. Names stay on screen the whole time, and nobody is marked
- * a winner until every stocking has settled on the saved results.
+ * bottom to that nominee's share. Every stocking rises on the same ramp, so the
+ * grid fills in parallel — the tallest share reaches the top, a small one stops
+ * low. With `revealMs` the fill and the numbers count up together; without it
+ * (Admin preview) the finished result shows at once. Names stay on screen the
+ * whole time, and nobody is marked a winner until every stocking has settled.
  */
 export default function StockingGrid({
   template,
@@ -27,10 +27,8 @@ export default function StockingGrid({
   subSize,
   supportSize,
   revealMs = null,
-  seed = "",
 }) {
   const count = nominees.length;
-  const plan = useMemo(() => buildRevealPlan(count, seed), [count, seed]);
   if (!count) return null;
 
   const empty = assets.find((asset) => asset.id === template.stocking_empty_id);
@@ -43,6 +41,8 @@ export default function StockingGrid({
   const animating = typeof revealMs === "number";
   const elapsed = animating ? Math.max(0, Math.min(revealMs, REVEAL_FILL_MS)) : REVEAL_FILL_MS;
   const settled = !animating || elapsed >= REVEAL_FILL_MS;
+  // One shared ramp for every stocking: they rise together and settle together.
+  const progress = settled ? 1 : fillAt(elapsed);
   const maxVotes = nominees.reduce((best, nominee) => Math.max(best, Number(nominee.votes) || 0), 0);
 
   const support = Number(supportSize) || subSize;
@@ -54,7 +54,6 @@ export default function StockingGrid({
   return (
     <>
       {nominees.map((nominee, index) => {
-        const progress = settled ? 1 : fillAt(plan[index], elapsed);
         const filled = share(nominee.votes, total) * progress;
         // Floor while filling, so no final number (and no leader) shows up
         // before every stocking settles on the saved result.
@@ -112,7 +111,14 @@ export default function StockingGrid({
               {full ? (
                 <div
                   className="absolute inset-0"
-                  style={{ clipPath: `inset(${(100 - filled * 100).toFixed(2)}% 0 0 0)` }}
+                  style={{
+                    clipPath: `inset(${(100 - filled * 100).toFixed(2)}% 0 0 0)`,
+                    // The stage hands us the reveal time a few times a second;
+                    // letting the browser interpolate in between keeps the rise
+                    // continuous instead of stepping at that same rate.
+                    transition: animating ? "clip-path 260ms linear" : "none",
+                    willChange: animating ? "clip-path" : "auto",
+                  }}
                 >
                   <Image
                     src={full.url}
