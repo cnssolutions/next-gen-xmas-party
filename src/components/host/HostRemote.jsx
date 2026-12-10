@@ -71,6 +71,17 @@ export default function HostRemote({ state, busy, onAction }) {
             ? "Open pre-voting"
             : "Open voting"}
       </button>
+
+      {live ? (
+        <button
+          type="button"
+          onClick={() => onAction("play_egg")}
+          disabled={busy}
+          className={`${BTN} ${SOFT} mt-2 w-full`}
+        >
+          Play Easter egg
+        </button>
+      ) : null}
     </section>
   );
 }

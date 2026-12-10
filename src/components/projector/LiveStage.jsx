@@ -3,6 +3,7 @@ import EventStage from "@/components/event/EventStage";
 import LiveJoinFeed from "@/components/projector/LiveJoinFeed";
 import VoteProgress from "@/components/projector/VoteProgress";
 import { templateMap } from "@/lib/awards";
+import { clipFor, parseCue } from "@/lib/backgrounds";
 import { phaseElapsedMs, showLineup } from "@/lib/showState";
 import { REVEAL_FILL_MS } from "@/lib/reveal";
 
@@ -23,6 +24,8 @@ export default function LiveStage({
   votes = 0,
   voters = 0,
   votingClosesAt = 0,
+  // Only the projector itself plays background clips; the host's copy stays light.
+  withBackground = false,
 }) {
   const cfg = settings || bundle?.settings || {};
   const lineup = showLineup(bundle?.awards || []);
@@ -34,10 +37,20 @@ export default function LiveStage({
   if (showLive && award) {
     const onResults = state.phase === "results";
     const result = (bundle?.results || []).find((row) => row.award_id === award.uid) || null;
-    const revealMs = onResults
-      ? Math.min(REVEAL_FILL_MS, phaseElapsedMs(state, (now || Date.now()) + offsetMs))
-      : null;
+    const elapsed = phaseElapsedMs(state, (now || Date.now()) + offsetMs);
+    const revealMs = onResults ? Math.min(REVEAL_FILL_MS, elapsed) : null;
     const before = lineup.slice(0, index).filter((item) => !item.is_bonus).length;
+    const moment = onResults ? (revealMs >= REVEAL_FILL_MS ? "winner" : "results") : "question";
+    const background = withBackground
+      ? clipFor({
+          award,
+          moment,
+          videos: bundle?.videos,
+          settings: cfg,
+          elapsedMs: elapsed,
+          cue: parseCue(state?.bgCue),
+        })
+      : null;
 
     return (
       <div className="relative h-full w-full bg-black">
@@ -55,6 +68,7 @@ export default function LiveStage({
           assets={bundle?.assets || []}
           revealMs={revealMs}
           revealSeed={`${award.uid}-${state.snapshotId || "live"}`}
+          background={background}
         />
         {state.paused ? (
           <div className="absolute right-3 top-3 rounded-full border border-white/20 bg-black/60 px-2.5 py-1 text-[9px] uppercase tracking-[0.2em] text-white/60">

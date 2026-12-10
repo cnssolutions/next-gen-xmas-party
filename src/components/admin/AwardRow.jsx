@@ -1,4 +1,5 @@
 import { newId } from "@/lib/awards";
+import AwardBackgrounds from "@/components/admin/AwardBackgrounds";
 
 const inputClass =
   "w-full rounded-lg border border-white/12 bg-white/[0.04] px-2.5 py-1.5 text-sm text-[#f7efdd] placeholder:text-white/25 outline-none focus:border-[#c9a45f]/60";
@@ -8,6 +9,7 @@ export default function AwardRow({
   index,
   total,
   assets,
+  videos = [],
   expanded,
   onToggle,
   onPatch,
@@ -150,6 +152,8 @@ export default function AwardRow({
               ))}
             </select>
           </label>
+
+          <AwardBackgrounds award={award} videos={videos} onPatch={onPatch} />
 
           <div className="flex items-center justify-between gap-3 pt-1">
             <label className="flex items-center gap-2 text-xs text-white/55">

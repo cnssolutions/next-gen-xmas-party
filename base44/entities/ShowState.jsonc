@@ -109,6 +109,10 @@
     "snapshot_id": {
       "type": "string"
     },
+    "bg_cue": {
+      "type": "string",
+      "description": "Host-triggered background clip: awardUid|moment|token"
+    },
     "closed_at": {
       "type": "string"
     }

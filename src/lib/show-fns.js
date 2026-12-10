@@ -5,6 +5,7 @@ import { requireUser } from "@/lib/auth-middleware";
 import { normalizeSettings, DEFAULT_SETTINGS } from "@/lib/eventSettings";
 import { newId, rows, sortAwards, sortResults, voteShares } from "@/lib/awards";
 import { phaseElapsedMs, showLineup } from "@/lib/showState";
+import { REVEAL_FILL_MS } from "@/lib/reveal";
 
 const STATE_KEY = "live";
 const SETTINGS_KEY = "main";
@@ -66,6 +67,7 @@ const STATE_DEFAULTS = {
   music_paused_at: 0,
   music_shift_ms: 0,
   snapshot_id: "",
+  bg_cue: "",
 };
 
 async function ensureState(base44) {
@@ -90,6 +92,7 @@ function toPublicState(record) {
     phaseStartedAt: Number(s.phase_started_at) || 0,
     phaseOffsetMs: Number(s.phase_offset_ms) || 0,
     snapshotId: s.snapshot_id || "",
+    bgCue: s.bg_cue || "",
     musicMuted: !!s.music_muted,
     musicPaused: !!s.music_paused,
     musicStopped: !!s.music_stopped,
@@ -128,6 +131,7 @@ const AWARDS_TTL = 120000;
 const BUNDLE_TTL = 2000;
 const TEMPLATE_TTL = 120000;
 const ASSET_TTL = 120000;
+const VIDEOS_TTL = 120000;
 const RESULTS_TTL = 4000;
 const LINEUP_TTL = 60000;
 const SETTINGS_TTL = 60000;
@@ -142,6 +146,7 @@ let resultsCache = { at: 0, value: null };
 let templateCache = { at: 0, value: null };
 let assetCache = { at: 0, value: null };
 let bundleCache = { at: 0, value: null };
+let videosCache = { at: 0, value: null };
 
 function forgetCaches() {
   publicCache = { at: 0, value: null };
@@ -218,6 +223,14 @@ async function readAssetsCached(base44) {
   if (assetCache.value && Date.now() - assetCache.at < ASSET_TTL) return assetCache.value;
   const list = await listAll(base44, "Asset", {}, 200);
   assetCache = { at: Date.now(), value: list };
+  return list;
+}
+
+/** Background clips are uploaded in Admin, never during a show. */
+async function readVideosCached(base44) {
+  if (videosCache.value && Date.now() - videosCache.at < VIDEOS_TTL) return videosCache.value;
+  const list = await listAll(base44, "BackgroundVideo", {}, 200);
+  videosCache = { at: Date.now(), value: list };
   return list;
 }
 
@@ -335,13 +348,14 @@ export const getCeremonyBundle = createServerFn({ method: "GET" }).handler(async
   if (bundleCache.value && Date.now() - bundleCache.at < BUNDLE_TTL) return bundleCache.value;
 
   const base44 = context.getBase44().asServiceRole;
-  const [settings, awards, templates, assets, results, state] = await Promise.all([
+  const [settings, awards, templates, assets, results, state, videos] = await Promise.all([
     readSettingsCached(base44),
     readAwardsCached(base44),
     readTemplatesCached(base44),
     readAssetsCached(base44),
     readResultsCached(base44),
     readStateCached(base44),
+    readVideosCached(base44),
   ]);
   const value = {
     settings,
@@ -349,6 +363,7 @@ export const getCeremonyBundle = createServerFn({ method: "GET" }).handler(async
     templates,
     assets,
     results,
+    videos,
     state: toPublicState(state),
   };
   bundleCache = { at: Date.now(), value };
@@ -763,6 +778,7 @@ export const hostAction = createServerFn({ method: "POST" })
         "remove_guest",
         "clear_guests",
         "clear_event",
+        "play_egg",
       ]),
       value: z.union([z.boolean(), z.string(), z.number()]).optional(),
     }),
@@ -1055,8 +1071,33 @@ export const applyHostAction = (async (base44, action, value) => {
         message = "Event data cleared.";
         break;
       }
+      case "play_egg": {
+        // A clip saved as "when I trigger it" plays for the moment the host is
+        // on right now, and for no other question or moment.
+        const award = lineup.find((item) => item.uid === current.currentAwardUid) || lineup[current.index];
+        if (!award) return { ok: false, reason: "no_awards" };
+        const onResults = current.phase === "results";
+        const moment = onResults
+          ? elapsed >= REVEAL_FILL_MS
+            ? "winner"
+            : "results"
+          : "question";
+        const assigned = (award.bg_videos || []).find(
+          (entry) => entry.moment === moment && entry.video_id && entry.start === "manual",
+        );
+        if (!assigned) return { ok: false, reason: "no_egg" };
+        patch.bg_cue = `${award.uid}|${moment}|${now}`;
+        message = "Easter egg playing on the projector.";
+        break;
+      }
       default:
         break;
+    }
+
+    // A host-triggered clip belongs to the moment it was pressed in, so moving
+    // to another question or phase clears it instead of replaying it later.
+    if (patch.bg_cue === undefined && ("index" in patch || "phase" in patch || "show_kind" in patch)) {
+      patch.bg_cue = "";
     }
 
     const updated = await base44.entities.ShowState.update(state.id, { ...patch, key: STATE_KEY });
@@ -1162,6 +1203,14 @@ export const runLoadTest = createServerFn({ method: "POST" })
 
 const nomineeSchema = z.object({ id: z.string().max(80), name: z.string().max(120) });
 
+const bgVideoSchema = z.object({
+  moment: z.enum(["question", "results", "winner"]),
+  video_id: z.string().max(80),
+  start: z.enum(["moment", "delay", "manual"]),
+  delay: z.number().min(0).max(120),
+  loop: z.boolean(),
+});
+
 const awardSchema = z.object({
   uid: z.string().max(80),
   question: z.string().max(300),
@@ -1170,6 +1219,7 @@ const awardSchema = z.object({
   is_bonus: z.boolean(),
   reveal_asset_id: z.string().max(80),
   nominees: z.array(nomineeSchema).max(40),
+  bg_videos: z.array(bgVideoSchema).max(3),
 });
 
 export const getLineup = createServerFn({ method: "GET" })
@@ -1200,6 +1250,7 @@ export const saveAwards = createServerFn({ method: "POST" })
         is_bonus: award.is_bonus,
         reveal_asset_id: award.reveal_asset_id,
         nominees: award.nominees,
+        bg_videos: award.bg_videos,
       };
       const found = byUid.get(award.uid);
       return found
@@ -1214,6 +1265,12 @@ export const saveAwards = createServerFn({ method: "POST" })
 
     return { awards: sortAwards(saved) };
   });
+
+/** Admin changed the clip library: the next projector read sees it at once. */
+export function forgetVideoCache() {
+  videosCache = { at: 0, value: null };
+  bundleCache = { at: 0, value: null };
+}
 
 /* ------------------------------------------------------- studio: templates */
 

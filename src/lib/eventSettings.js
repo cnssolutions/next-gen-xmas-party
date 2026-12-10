@@ -77,6 +77,7 @@ export const DEFAULT_SETTINGS = {
   tree_enabled: false,
   tree_url: "",
   default_reveal_asset_id: "",
+  default_bg_video_id: "",
 };
 
 const clampNumber = (value, fallback, min, max) => {
@@ -143,6 +144,7 @@ export function normalizeSettings(raw) {
     winner_sound_url: text("winner_sound_url"),
     tree_url: text("tree_url"),
     default_reveal_asset_id: text("default_reveal_asset_id"),
+    default_bg_video_id: text("default_bg_video_id"),
     bgm_volume: clampNumber(merged.bgm_volume, DEFAULT_SETTINGS.bgm_volume, 0, 100),
     winner_volume: clampNumber(merged.winner_volume, DEFAULT_SETTINGS.winner_volume, 0, 100),
     tree_enabled: !!merged.tree_enabled,

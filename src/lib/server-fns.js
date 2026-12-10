@@ -48,6 +48,7 @@ const EDITABLE_KEYS = [
   "tree_enabled",
   "tree_url",
   "default_reveal_asset_id",
+  "default_bg_video_id",
 ];
 
 function pickEditable(settings) {
@@ -127,6 +128,7 @@ const settingsSchema = z.object({
   tree_enabled: z.boolean(),
   tree_url: z.string().max(1200),
   default_reveal_asset_id: z.string().max(80),
+  default_bg_video_id: z.string().max(80),
 });
 
 /** Admin only: enforced here as well as in the Admin screen and the entity rules. */

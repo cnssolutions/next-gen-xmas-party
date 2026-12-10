@@ -1,4 +1,5 @@
 import HeroMedia from "@/components/event/HeroMedia";
+import EggBackdrop from "@/components/projector/EggBackdrop";
 import { fontStack } from "@/lib/eventSettings";
 import DraggableBox from "@/components/stage/DraggableBox";
 import StockingGrid from "@/components/stage/StockingGrid";
@@ -31,6 +32,7 @@ export default function CeremonyStage({
   edit = null,
   revealMs = null,
   revealSeed = "",
+  background = null,
 }) {
   const t = template;
   const font = fontStack(t.font_family || settings?.font_family);
@@ -55,6 +57,8 @@ export default function CeremonyStage({
         posterUrl={settings?.poster_url}
         className="absolute inset-0 h-full w-full"
       />
+      {/* Always mounted: a clip fades back to the fireplace when its moment ends. */}
+      <EggBackdrop clip={background} />
       {settings?.dimming > 0 ? (
         <div
           className="pointer-events-none absolute inset-0"

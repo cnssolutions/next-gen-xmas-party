@@ -6,6 +6,7 @@ import LiveStage from "@/components/projector/LiveStage";
 import useTimeline from "@/hooks/use-timeline";
 import { phaseSeconds } from "@/lib/eventSettings";
 import { buildRehearsal, templateMap } from "@/lib/awards";
+import { clipFor } from "@/lib/backgrounds";
 import { base44 } from "@/api/base44Client";
 import { getShowState } from "@/lib/show-fns";
 import { phaseElapsedMs, showLineup } from "@/lib/showState";
@@ -251,6 +252,18 @@ export default function ShowEngine({ bundle, settings, start }) {
         : null;
     const onResults = rehearsal.phase === "results";
     const before = practice.awards.slice(0, rehearsal.index).filter((item) => !item.is_bonus).length;
+    const elapsed = rehearsal.paused ? rehearsal.revealMs : Math.max(0, now - rehearsal.startedAt);
+    const moment = onResults ? (elapsed >= REVEAL_FILL_MS ? "winner" : "results") : "question";
+    const background = clipFor({
+      award,
+      moment,
+      videos: bundle.videos,
+      settings,
+      elapsedMs: elapsed,
+      // A rehearsal plays the host-triggered clips at their moment too, so the
+      // admin sees exactly what the room will see. It never writes anything.
+      cue: { awardUid: award?.uid, moment },
+    });
 
     return (
       <div className="relative h-full w-full bg-black">
@@ -268,6 +281,7 @@ export default function ShowEngine({ bundle, settings, start }) {
           assets={bundle.assets}
           revealMs={revealMs}
           revealSeed={`rehearsal-${award?.uid || "award"}`}
+          background={background}
         />
         <RehearsalBar
           index={rehearsal.index}
@@ -298,6 +312,7 @@ export default function ShowEngine({ bundle, settings, start }) {
       votes={live.votes || 0}
       voters={live.voters || 0}
       votingClosesAt={live.votingClosesAt || 0}
+      withBackground
     />
   );
 }

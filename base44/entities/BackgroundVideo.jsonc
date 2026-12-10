@@ -1,0 +1,35 @@
+{
+  "name": "BackgroundVideo",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "description": "What the clip shows, e.g. Santa eating cookies"
+    },
+    "url": {
+      "type": "string",
+      "description": "Public file URL of the clip"
+    }
+  },
+  "required": [
+    "url"
+  ],
+  "rls": {
+    "read": {},
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

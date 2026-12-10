@@ -11,12 +11,15 @@ import AwardsSection from "@/components/admin/AwardsSection";
 import StudioSection from "@/components/admin/StudioSection";
 import ShowSection from "@/components/admin/ShowSection";
 import EventSection from "@/components/admin/EventSection";
+import BackgroundsSection from "@/components/admin/BackgroundsSection";
 import { getHostSummary, getStudio } from "@/lib/show-fns";
+import { getBackgroundVideos } from "@/lib/background-fns";
 
 const TABS = [
   { key: "event", label: "Event" },
   { key: "content", label: "Content" },
   { key: "media", label: "Media" },
+  { key: "backgrounds", label: "Backgrounds" },
   { key: "appearance", label: "Appearance" },
   { key: "awards", label: "Awards" },
   { key: "studio", label: "Studio" },
@@ -27,6 +30,8 @@ const TAB_HINTS = {
   event: "The QR code, voting mode, who can join, the host screen and the 50-guest load test.",
   content: "The welcome copy, the guest confirmation and which pieces show on the big screen.",
   media: "The fireplace video and its fallback still, used on the welcome screen and the projector.",
+  backgrounds:
+    "The projector's background clips: upload them here, pick a default, then assign one to each question's moments in Awards.",
   appearance: "The guest link, QR code, typography, colours and the wall panel.",
   awards: "Paste your questions and nominees, then reorder, disable or mark one bonus question.",
   studio: "Upload your overlays and place the artwork and live text on the shared 16:9 stage.",
@@ -74,6 +79,7 @@ function AdminWorkspace() {
   const persistSettings = useServerFn(saveEventSettings);
   const loadStudio = useServerFn(getStudio);
   const loadSummary = useServerFn(getHostSummary);
+  const loadVideos = useServerFn(getBackgroundVideos);
   const [draft, setDraft] = useState(null);
   const [saved, setSaved] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -81,6 +87,7 @@ function AdminWorkspace() {
   const [tab, setTab] = useState("event");
   const [templates, setTemplates] = useState([]);
   const [assets, setAssets] = useState([]);
+  const [videos, setVideos] = useState([]);
   const [summary, setSummary] = useState(null);
 
   const refreshHost = () => {
@@ -110,18 +117,19 @@ function AdminWorkspace() {
 
   useEffect(() => {
     let alive = true;
-    Promise.all([loadStudio(), loadSummary()])
-      .then(([studio, host]) => {
+    Promise.all([loadStudio(), loadSummary(), loadVideos()])
+      .then(([studio, host, library]) => {
         if (!alive) return;
         setTemplates(studio.templates || []);
         setAssets(studio.assets || []);
+        setVideos(library.videos || []);
         setSummary(host);
       })
       .catch(() => {});
     return () => {
       alive = false;
     };
-  }, [loadStudio, loadSummary]);
+  }, [loadStudio, loadSummary, loadVideos]);
 
   useEffect(() => {
     let alive = true;
@@ -251,7 +259,17 @@ function AdminWorkspace() {
             {tab === "content" ? <ContentSection draft={draft} update={update} /> : null}
             {tab === "media" ? <MediaSection draft={draft} update={update} /> : null}
             {tab === "appearance" ? <AppearanceSection draft={draft} update={update} /> : null}
-            {tab === "awards" ? <AwardsSection assets={assets} onSaved={refreshHost} /> : null}
+            {tab === "backgrounds" ? (
+              <BackgroundsSection
+                videos={videos}
+                onVideos={setVideos}
+                draft={draft}
+                update={update}
+              />
+            ) : null}
+            {tab === "awards" ? (
+              <AwardsSection assets={assets} videos={videos} onSaved={refreshHost} />
+            ) : null}
             {tab === "studio" ? (
               <StudioSection
                 settings={saved || draft}

@@ -89,7 +89,11 @@ export default function HostConsole() {
         const result = await withRetry(() => act({ data: { action, value } }));
         if (result?.ok === false) {
           toast.error(
-            result.reason === "no_awards" ? "Add questions in Admin first." : "That did not work.",
+            result.reason === "no_awards"
+              ? "Add questions in Admin first."
+              : result.reason === "no_egg"
+                ? "No clip is set to “when I press Play Easter egg” for this moment."
+                : "That did not work.",
           );
         } else if (result?.message) {
           toast.success(result.message);

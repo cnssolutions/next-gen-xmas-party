@@ -42,6 +42,55 @@
           }
         }
       }
+    },
+    "bg_videos": {
+      "type": "array",
+      "description": "One background clip per show moment: question, results reveal, winner",
+      "items": {
+        "type": "object",
+        "properties": {
+          "moment": {
+            "type": "string",
+            "enum": [
+              "question",
+              "results",
+              "winner"
+            ],
+            "enumColors": [
+              "blue",
+              "yellow",
+              "green"
+            ]
+          },
+          "video_id": {
+            "type": "string",
+            "description": "BackgroundVideo record id; empty keeps the default background"
+          },
+          "start": {
+            "type": "string",
+            "enum": [
+              "moment",
+              "delay",
+              "manual"
+            ],
+            "enumColors": [
+              "green",
+              "blue",
+              "purple"
+            ],
+            "default": "moment"
+          },
+          "delay": {
+            "type": "number",
+            "default": 0,
+            "description": "Seconds into the moment before the clip starts"
+          },
+          "loop": {
+            "type": "boolean",
+            "default": true
+          }
+        }
+      }
     }
   },
   "required": [

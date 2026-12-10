@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import { parseAwardList, newId } from "@/lib/awards";
+import { normalizeAssignments } from "@/lib/backgrounds";
 import { getLineup, saveAwards } from "@/lib/show-fns";
 import { SectionCard } from "@/components/admin/AdminFields";
 import AwardRow from "@/components/admin/AwardRow";
@@ -28,10 +29,11 @@ function clean(record) {
       id: nominee.id || newId(),
       name: nominee.name || "",
     })),
+    bg_videos: normalizeAssignments(record.bg_videos),
   };
 }
 
-export default function AwardsSection({ assets, onSaved }) {
+export default function AwardsSection({ assets, videos = [], onSaved }) {
   const getLineupFn = useServerFn(getLineup);
   const saveAwardsFn = useServerFn(saveAwards);
 
@@ -233,6 +235,7 @@ export default function AwardsSection({ assets, onSaved }) {
                 index={index}
                 total={awards.length}
                 assets={assets}
+                videos={videos}
                 expanded={expanded === award.uid}
                 onToggle={() => setExpanded(expanded === award.uid ? "" : award.uid)}
                 onPatch={(changes) => patch(award.uid, changes)}
