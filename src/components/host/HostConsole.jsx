@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import { getHostSummary, hostAction } from "@/lib/show-fns";
+import HostPreview from "@/components/host/HostPreview";
 import { getEventSettings } from "@/lib/server-fns";
 import { phaseElapsedMs } from "@/lib/showState";
 import { phaseSeconds } from "@/lib/eventSettings";
@@ -126,6 +127,14 @@ export default function HostConsole() {
             </span>
           </div>
         </header>
+
+        <HostPreview
+          state={state}
+          settings={settings}
+          presence={summary?.presence || null}
+          now={now}
+          offsetMs={offset.current}
+        />
 
         <section className="mt-4 grid grid-cols-2 gap-2 text-xs">
           <Chip label="Joining" value={state?.joiningOpen ? "Open" : "Closed"} good={state?.joiningOpen} />

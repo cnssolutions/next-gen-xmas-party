@@ -110,7 +110,7 @@ const ACTIVE_MS = 75000;
 /** A welcome message only lives this long after the guest actually joined. */
 const RECENT_MS = 90000;
 /** Every screen's poll lands on this cache, so 50 phones cost one read. */
-const PUBLIC_TTL = 4000;
+const PUBLIC_TTL = 2000;
 let publicCache = { at: 0, value: null };
 let stateCache = { at: 0, value: null };
 let lineupCache = { at: 0, value: null };
@@ -122,7 +122,7 @@ function forgetCaches() {
 }
 
 async function readStateCached(base44) {
-  if (stateCache.value && Date.now() - stateCache.at < 2000) return stateCache.value;
+  if (stateCache.value && Date.now() - stateCache.at < 1000) return stateCache.value;
   const record = await readState(base44);
   stateCache = { at: Date.now(), value: record };
   return record;
@@ -500,7 +500,8 @@ export const getHostSummary = createServerFn({ method: "GET" })
     assertAdmin(context);
     const base44 = context.getBase44().asServiceRole;
     const [state, participants, ballots, awards, results] = await Promise.all([
-      readStateCached(base44),
+      // The host's own screen reads the state fresh, so a tap shows up at once.
+      readState(base44),
       listAll(base44, "Participant", LIVE_QUERY, 400),
       listAll(base44, "Ballot", LIVE_QUERY, 3000),
       readAwards(base44),
@@ -591,9 +592,13 @@ export const hostAction = createServerFn({ method: "POST" })
           phase_started_at: now,
           phase_offset_ms: 0,
           current_award_uid: lineup[0]?.uid || "",
-          voting_status: current.votingMode === "pre" ? "closed" : "waiting",
+          // Starting the show opens the first question straight away.
+          voting_status: current.votingMode === "pre" ? "closed" : "open",
         });
-        message = "Live ceremony started.";
+        message =
+          current.votingMode === "pre"
+            ? "Live ceremony started."
+            : "Live ceremony started. Voting is open.";
         break;
       }
       case "open_voting": {
@@ -676,9 +681,14 @@ export const hostAction = createServerFn({ method: "POST" })
           phase_started_at: now,
           phase_offset_ms: 0,
           current_award_uid: award?.uid || "",
-          voting_status: current.votingMode === "live" ? "waiting" : "closed",
+          // A new question is immediately votable, so the room never waits on
+          // a second tap and auto mode keeps moving.
+          voting_status: current.votingMode === "live" ? "open" : "closed",
         });
-        message = `Question ${index + 1} of ${lineup.length}.`;
+        message =
+          current.votingMode === "live"
+            ? `Question ${index + 1} of ${lineup.length}. Voting is open.`
+            : `Question ${index + 1} of ${lineup.length}.`;
         break;
       }
       case "pause": {

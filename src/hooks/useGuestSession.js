@@ -6,8 +6,8 @@ import { getGuestContext, joinEvent, presenceBeat } from "@/lib/show-fns";
 
 /** How often a device says "still here". Jittered per device, so no bursts. */
 const BEAT_MS = 18000;
-/** A full refresh this often, on top of the live subscription. */
-const SAFETY_MS = 240000;
+/** How often the screen asks what the show is doing. A host tap lands here. */
+const POLL_MS = 4000;
 
 /**
  * The guest connection. One live subscription carries show changes, a cheap
@@ -93,8 +93,14 @@ export default function useGuestSession() {
       if (joinedRef.current) {
         beatFn({ data: { browser_key: keyRef.current } }).catch(() => {});
       }
-      if (Date.now() - lastSyncRef.current > SAFETY_MS) syncRef.current();
     }, BEAT_MS + Math.random() * 5000);
+
+    // The show lives on the server, so the screen asks for it on a short clock:
+    // a host action reaches every phone in a second or two, never minutes.
+    const poll = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      syncRef.current();
+    }, POLL_MS + Math.random() * 900);
 
     const onVisible = () => {
       if (document.visibilityState !== "visible") return;
@@ -107,6 +113,7 @@ export default function useGuestSession() {
       window.removeEventListener("pagehide", onHide);
       document.removeEventListener("visibilitychange", onVisible);
       window.clearInterval(beat);
+      window.clearInterval(poll);
       if (syncTimer.current) window.clearTimeout(syncTimer.current);
       unsubscribe();
     };

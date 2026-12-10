@@ -2,8 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import CeremonyStage from "@/components/stage/CeremonyStage";
-import EventStage from "@/components/event/EventStage";
-import LiveJoinFeed from "@/components/projector/LiveJoinFeed";
+import LiveStage from "@/components/projector/LiveStage";
 import useTimeline from "@/hooks/use-timeline";
 import { phaseSeconds } from "@/lib/eventSettings";
 import { buildRehearsal, templateMap } from "@/lib/awards";
@@ -150,9 +149,6 @@ export default function ShowEngine({ bundle, settings, start }) {
   const showLive = state?.showKind === "live";
   const liveIndex = Math.min(state?.index || 0, Math.max(0, lineup.length - 1));
   const liveAward = showLive ? lineup[liveIndex] || null : null;
-  const liveResult = liveAward
-    ? bundle.results.find((row) => row.award_id === liveAward.uid) || null
-    : null;
   const liveReveal =
     showLive && state?.phase === "results"
       ? Math.min(REVEAL_FILL_MS, phaseElapsedMs(state, now + offset.current))
@@ -243,45 +239,16 @@ export default function ShowEngine({ bundle, settings, start }) {
     );
   }
 
-  if (showLive && liveAward) {
-    const onResults = state.phase === "results";
-    const before = lineup.slice(0, liveIndex).filter((item) => !item.is_bonus).length;
-    return (
-      <div className="relative h-full w-full bg-black">
-        <CeremonyStage
-          settings={settings}
-          template={templates[onResults ? "results" : "question"]}
-          phase={state.phase}
-          question={liveAward.question || ""}
-          nominees={liveAward.nominees || []}
-          result={liveResult}
-          lights={onResults && !liveAward.is_bonus ? before + 1 : before}
-          star={onResults && !!liveAward.is_bonus}
-          showTree={!!settings.tree_enabled}
-          videoKey={`live-${liveAward.uid}`}
-          assets={bundle.assets}
-          revealMs={liveReveal}
-          revealSeed={`${liveAward.uid}-${state.snapshotId || "live"}`}
-        />
-        {state.paused ? (
-          <div className="absolute right-4 top-4 rounded-full border border-white/20 bg-black/60 px-3 py-1 text-[10px] uppercase tracking-[0.2em] text-white/60">
-            Paused
-          </div>
-        ) : null}
-      </div>
-    );
-  }
-
   return (
-    <div className="relative h-full w-full bg-black">
-      <EventStage settings={settings} variant="projector" presence={live.presence || null} />
-      <LiveJoinFeed
-        participants={live.presence?.active ?? live.participants ?? 0}
-        recentJoins={live.recentJoins || []}
-        enabled={state?.welcomeMessages !== false}
-        accent={accent}
-      />
-    </div>
+    <LiveStage
+      bundle={bundle}
+      settings={settings}
+      state={state}
+      now={now}
+      offsetMs={offset.current}
+      presence={live.presence || null}
+      recentJoins={live.recentJoins || []}
+    />
   );
 }
 
