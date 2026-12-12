@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { base44 } from "@/api/base44Client";
 import { deviceKey, leaveNow } from "@/lib/presence";
-import { withJoinRetry, withRetry } from "@/lib/retry";
+import { joinUntilConfirmed, withRetry } from "@/lib/retry";
 import { screenFromRecord } from "@/lib/guestScreen";
 import { getGuestContext, joinEvent, presenceBeat, reportGuestIssue } from "@/lib/show-fns";
 
@@ -38,6 +38,8 @@ export default function useGuestSession(event = "live") {
   const [status, setStatus] = useState("connecting");
   const [joinError, setJoinError] = useState("");
   const [joining, setJoining] = useState(false);
+  // Kept outside the form, so the name survives every retry and a return to it.
+  const [pendingName, setPendingName] = useState("");
 
   const keyRef = useRef("");
   const joinedRef = useRef(false);
@@ -52,6 +54,9 @@ export default function useGuestSession(event = "live") {
   const queued = useRef(false);
   const startedAt = useRef(0);
   const syncRef = useRef(() => Promise.resolve());
+  // One join loop at a time, and the name it is joining with.
+  const joinLoop = useRef(false);
+  const nameRef = useRef("");
 
   const sync = useCallback(
     async (fresh = false) => {
@@ -211,18 +216,28 @@ export default function useGuestSession(event = "live") {
   const join = useCallback(
     async (name) => {
       const key = keyRef.current;
-      if (!key) return false;
+      // A second tap, or a retry already in flight, must never open a parallel
+      // request and turn a busy room into another burst.
+      if (!key || joinLoop.current) return false;
+      joinLoop.current = true;
+      nameRef.current = name;
+      setPendingName(name);
       setJoining(true);
       setJoinError("");
       try {
-        const result = await withJoinRetry(() =>
-          joinFn({ data: { browser_key: key, display_name: name, event } }),
+        // Waited out, not handed back: the guest keeps the connecting screen while
+        // a busy window, a deferral or a dropped signal clears.
+        const result = await joinUntilConfirmed(
+          () => joinFn({ data: { browser_key: key, display_name: nameRef.current, event } }),
+          { isCancelled: () => !aliveRef.current },
         );
         if (!result?.ok) {
+          // Only a real refusal is shown to the guest — joining being closed is
+          // not something another try can change.
           setJoinError(
             result?.reason === "closed"
               ? "The host has closed new guests for now."
-              : "We could not add you yet. Tap Retry.",
+              : "The party is not taking guests right now.",
           );
           setStatus("connected");
           return false;
@@ -239,10 +254,15 @@ export default function useGuestSession(event = "live") {
         setStatus("connected");
         return true;
       } catch {
-        setJoinError("We could not reach the party. Check your signal, then tap Retry.");
-        setStatus("offline");
+        // The loop only ends here when the page went away or the browser is
+        // refused outright; the name is kept for the next attempt.
+        if (aliveRef.current) {
+          setJoinError("We could not add you. Try again in a moment.");
+          setStatus("offline");
+        }
         return false;
       } finally {
+        joinLoop.current = false;
         setJoining(false);
       }
     },
@@ -269,6 +289,7 @@ export default function useGuestSession(event = "live") {
     leave,
     joining,
     joinError,
+    pendingName,
     refresh: () => sync(),
     updateContext: setContext,
   };

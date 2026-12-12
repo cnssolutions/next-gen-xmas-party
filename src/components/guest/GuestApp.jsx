@@ -3,6 +3,7 @@ import { useServerFn } from "@tanstack/react-start";
 import HeroMedia from "@/components/event/HeroMedia";
 import BallotFlow from "@/components/guest/BallotFlow";
 import JoinForm from "@/components/guest/JoinForm";
+import JoiningScreen from "@/components/guest/JoiningScreen";
 import LiveVote from "@/components/guest/LiveVote";
 import WaitingActions from "@/components/guest/WaitingActions";
 import useGuestSession from "@/hooks/useGuestSession";
@@ -18,7 +19,7 @@ const STATUS_LABEL = {
 };
 
 export default function GuestApp({ settings, event = "live" }) {
-  const { context, key, status, join, leave, joining, joinError, refresh, updateContext } =
+  const { context, key, status, join, leave, joining, joinError, pendingName, refresh, updateContext } =
     useGuestSession(event);
   const submitFn = useServerFn(submitBallot);
   const renameFn = useServerFn(renameGuest);
@@ -181,12 +182,16 @@ export default function GuestApp({ settings, event = "live" }) {
     }
 
     if (!context.joined) {
+      // From the first tap until the room confirms it: one screen, and no second
+      // press while a busy window clears.
+      if (joining) return <JoiningScreen name={pendingName} {...style} />;
       return (
         <JoinForm
           joiningOpen={context.joiningOpen}
           busy={joining}
           error={joinError}
           status={status}
+          initialName={pendingName}
           onJoin={join}
           {...style}
         />

@@ -6,6 +6,29 @@
  * A busy server (429) and a dropped connection both get another go after a short
  * wait; a real refusal (401/403) does not, because trying again cannot fix it.
  */
+
+/**
+ * A wait no two phones share. Without it a room that was refused together retries
+ * together, and the retry is itself another burst.
+ */
+function jitter(ms, spread = 0.35) {
+  const safe = Math.max(0, Number(ms) || 0);
+  return Math.round(safe * (1 - spread + Math.random() * spread * 2));
+}
+
+/**
+ * How long to wait before the next try. A server that says when its window resets
+ * is believed; otherwise the wait backs off a step at a time, so a room that was
+ * refused all at once does not come back all at once.
+ */
+function waitFor(error, attempt, base) {
+  const status = Number(error?.status);
+  const until = Number(error?.retryAt) || 0;
+  if (status === 429 && until > Date.now()) return jitter(Math.min(until - Date.now(), 30000));
+  const step = Math.min(attempt + 1, 6);
+  return jitter((status === 429 ? Math.max(base, 2000) : base) * step);
+}
+
 export async function withRetry(call, attempts = 3, delay = 500) {
   let last;
   for (let index = 0; index < attempts; index += 1) {
@@ -15,7 +38,7 @@ export async function withRetry(call, attempts = 3, delay = 500) {
       last = error;
       const status = Number(error?.status);
       if (index === attempts - 1 || status === 401 || status === 403) break;
-      const wait = status === 429 ? Math.max(1000, (error?.retryAt || Date.now() + 65000) - Date.now()) : delay * (index + 1);
+      const wait = waitFor(error, index, delay);
       await new Promise((resolve) => {
         setTimeout(resolve, wait);
       });
@@ -25,10 +48,32 @@ export async function withRetry(call, attempts = 3, delay = 500) {
 }
 
 /**
- * A join is the one call worth waiting out. When a room fills at once the app can
- * hit its own per-minute write allowance; the phone waits and lands a moment
- * later instead of showing an error to a guest who is standing at the door.
+ * A join is retried until the room itself confirms it.
+ *
+ * The guest never presses Join twice: a busy write window, a coordinator deferral
+ * or a dropped signal only lengthens the wait. The caller carries the browser key
+ * and the name, so every attempt is the same guest, and the server's own retry
+ * time is honoured whenever it sends one.
  */
+export async function joinUntilConfirmed(call, { isCancelled } = {}) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await call();
+    } catch (error) {
+      const status = Number(error?.status);
+      // Trying again cannot fix a refusal about who this browser is.
+      if (status === 401 || status === 403) throw error;
+      if (isCancelled?.()) throw Object.assign(new Error("join cancelled"), { status: 499 });
+      const wait = waitFor(error, attempt, 900);
+      await new Promise((resolve) => {
+        setTimeout(resolve, wait);
+      });
+      if (isCancelled?.()) throw Object.assign(new Error("join cancelled"), { status: 499 });
+    }
+  }
+}
+
+/** Kept for callers that want a bounded join attempt. */
 export async function withJoinRetry(call, attempts = 5) {
   let last;
   for (let index = 0; index < attempts; index += 1) {
@@ -38,7 +83,7 @@ export async function withJoinRetry(call, attempts = 5) {
       last = error;
       const status = Number(error?.status);
       if (index === attempts - 1 || status === 401 || status === 403) break;
-      const wait = status === 429 ? Math.max(1000, (error?.retryAt || Date.now() + 65000) - Date.now()) : 900 * (index + 1);
+      const wait = waitFor(error, index, 900);
       await new Promise((resolve) => {
         setTimeout(resolve, wait);
       });

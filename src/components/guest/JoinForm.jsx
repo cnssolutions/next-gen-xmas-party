@@ -1,7 +1,17 @@
 import { useState } from "react";
 
-export default function JoinForm({ joiningOpen, busy, error, onJoin, accent, font, color }) {
-  const [name, setName] = useState("");
+export default function JoinForm({
+  joiningOpen,
+  busy,
+  error,
+  initialName = "",
+  onJoin,
+  accent,
+  font,
+  color,
+}) {
+  // The name the guest already typed, so a retry never asks for it again.
+  const [name, setName] = useState(initialName);
   const [touched, setTouched] = useState(false);
 
   if (!joiningOpen) {

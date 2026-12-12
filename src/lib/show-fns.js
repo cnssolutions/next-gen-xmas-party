@@ -8,7 +8,9 @@ const event = z.enum(["live", "test"]).optional();
 const key = z.string().min(6).max(80);
 async function readRoom(context, name, data = {}) {
   const result = await roomCall(context.getBase44(), data.event, name, data);
-  if (result?.ok === false) throw Object.assign(new Error(result.message || "The event is recovering. Please wait."), { status: result.status || 503 });
+  // The coordinator's own retry time travels with the error, so the phone waits
+  // exactly as long as the server asked instead of guessing.
+  if (result?.ok === false) throw Object.assign(new Error(result.message || "The event is recovering. Please wait."), { status: result.status || 503, retryAt: result.retryAt });
   return result;
 }
 export const getCeremonyBundle = createServerFn({ method: "GET" }).handler(async ({ context }) => {
@@ -25,6 +27,11 @@ export const joinEvent = createServerFn({ method: "POST" })
     const result = await roomCall(context.getBase44(), data.event, "joinEvent", data);
     // A queued join is retryable: throw a 429 so the phone's join retry waits and lands the guest.
     if (result?.pending) throw Object.assign(new Error("Joining, one moment"), { status: 429, retryAt: result.retryAt });
+    // The coordinator deferring the write until its window resets is temporary
+    // too. It reaches the phone as the same retryable answer, never as a refusal.
+    if (result?.ok === false && (Number(result.status) === 429 || result.reason === "coordinator")) {
+      throw Object.assign(new Error(result.message || "Joining, one moment"), { status: 429, retryAt: result.retryAt });
+    }
     return result;
   });
 export const renameGuest = createServerFn({ method: "POST" })
