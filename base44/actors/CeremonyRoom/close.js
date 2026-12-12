@@ -34,16 +34,14 @@ export async function resumeClose(room) {
       for (const award of room.meta.config.awards.filter(a => job.awards.includes(a.uid))) {
         if (room.meta.results[award.uid]?.snapshot_id === job.snapshotId) continue;
         const payload = resultFor(room, award, job.snapshotId);
-        let saved;
-        if (job.writing === award.uid) saved = (await listPages(room, "closeRecovery", "AwardResult", { ...scope(room), snapshot_id: job.snapshotId, award_id: award.uid }))[0];
+        // Always look for a row this snapshot already wrote before writing one. A checkpoint that
+        // fails rolls memory back to the last committed head, so no marker is trusted for this.
+        let saved = (await listPages(room, "closeRecovery", "AwardResult", { ...scope(room), snapshot_id: job.snapshotId, award_id: award.uid }))[0];
         if (!saved) {
-          job.writing = award.uid;
-          await checkpoint(room);
           const previous = room.meta.results[award.uid];
           saved = previous?.id ? await db(room, "close_voting", "AwardResult", "update", previous.id, payload) : await db(room, "close_voting", "AwardResult", "create", payload);
         }
         room.meta.results[award.uid] = { ...payload, ...saved };
-        job.writing = "";
         await checkpoint(room);
       }
       Object.assign(room.meta.state, { voting_status: "closed", phase: room.meta.state.voting_mode === "pre" ? "question" : "results", paused: false, phase_started_at: Date.now(), phase_offset_ms: 0, snapshot_id: job.snapshotId, closed_at: new Date().toISOString(), bg_cue: "" });
@@ -68,7 +66,7 @@ export async function beginClose(room, expectedAward) {
   if (room.meta.lastClosed?.awardUid === state.current_award_uid && state.phase === "results") return closingReply(room);
   const award = room.meta.config.awards.find(a => a.uid === state.current_award_uid) || room.meta.config.awards[state.index];
   if (!award) return { ok: false, reason: "no_awards" };
-  room.meta.closing = { awardUid: award.uid, awards: state.voting_mode === "pre" ? room.meta.config.awards.map(a => a.uid) : [award.uid], snapshotId: crypto.randomUUID(), stage: "flush", retryAt: 0, writing: "" };
+  room.meta.closing = { awardUid: award.uid, awards: state.voting_mode === "pre" ? room.meta.config.awards.map(a => a.uid) : [award.uid], snapshotId: crypto.randomUUID(), stage: "flush", retryAt: 0 };
   state.voting_status = "closed";
   await checkpoint(room);
   await room.schedule("close", Date.now() + 1000);
@@ -107,9 +105,11 @@ export async function removeGuest(room, key) {
   await checkpoint(room, [key]);
   return { ok: true, message: "Guest removed." };
 }
+const DESTRUCTIVE = ["clear_event", "clear_guests", "restart"];
 export async function hostCommand(room, data) {
   const { action, value } = data;
   if (!ACTIONS.includes(action)) return { ok: false, reason: "bad_action" };
+  if (room.meta.ns === "live" && DESTRUCTIVE.includes(action) && data.confirm !== "LIVE") return { ok: false, reason: "confirm_required", message: "That would erase live guests or votes. Confirm it on the host screen first." };
   if (["clear_event", "clear_guests", "restart"].includes(action)) return resetEvent(room, action, data.expected || 0);
   if (action === "remove_guest") return removeGuest(room, Object.keys(room.people).find(key => room.people[key].id === value));
   if (action === "close_voting") return beginClose(room, data.award_uid);

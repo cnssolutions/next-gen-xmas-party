@@ -1,7 +1,7 @@
 import { Actor, ActorError } from "base44:runtime/actors";
 import { blankMetrics, checkpoint, readReport, restore, retryTime } from "./db.js";
 import { configure, initialize, loadMedia } from "./bootstrap.js";
-import { acceptVote, deferVotes, flushBallots, joinGuest, voteReply } from "./ledger.js";
+import { acceptVote, deferVotes, flushBallots, flushJoins, joinGuest, voteReply } from "./ledger.js";
 import { guestView, hostView, showView, diagnostics } from "./views.js";
 import { hostCommand, projectState, removeGuest, resumeClose } from "./close.js";
 import { gateControl, testControl } from "./test-control.js";
@@ -16,13 +16,13 @@ export default class CeremonyRoom extends Actor {
   ballots = {};
   metrics = blankMetrics();
   chain = Promise.resolve();
-  flushTask = null;
   async handleStart() {
     await restore(this);
     // Only actor storage is read on wake. Never re-query entities to warm a cache.
     if (this.meta?.closing) await this.schedule("close", Math.max(Date.now()+100, this.meta.closing.retryAt || 0));
     if (this.meta?.initialized && this.meta.ballotKeys.some(key => this.ballots[key]?.version > this.ballots[key]?.savedVersion)) await this.schedule("votes", Math.max(Date.now()+100, this.meta.voteRetryAt || 0));
     if (this.meta?.projectionPending && !this.meta?.closing) await this.schedule("projection", Date.now()+1000);
+    if (this.meta?.joinQueue?.length) await this.schedule("joins", Date.now()+100);
   }
   handleConnect(conn) { conn.reject(4003, "Use the ceremony's validated operations"); }
   handleMessage() {}
@@ -33,27 +33,11 @@ export default class CeremonyRoom extends Actor {
     this.chain = task.catch(() => {});
     return task;
   }
-  async flush() {
-    if (this.flushTask) return this.flushTask;
-    this.flushTask = (async () => {
-      // Awaited batching window, never a fire-and-forget timer. Pending input is
-      // already durable, with a scheduled wake as the independent recovery path.
-      await new Promise(resolve => setTimeout(resolve, 350));
-      return this.exclusive(() => flushBallots(this));
-    })();
-    try { return await this.flushTask; }
-    finally { this.flushTask = null; }
-  }
   async submit(data) {
     const started = Date.now();
-    const accepted = await this.exclusive(() => acceptVote(this, data));
-    if (!accepted.ok) return accepted;
     try {
-      for (let i = 0; i < 3; i++) {
-        const saved = await this.exclusive(() => this.meta.runId === accepted.runId && this.ballots[accepted.key]?.savedVersion >= accepted.version);
-        if (saved) break;
-        await this.flush();
-      }
+      const accepted = await this.exclusive(() => acceptVote(this, data));
+      if (!accepted.ok) return accepted;
       return await this.exclusive(() => voteReply(this, accepted, started));
     } catch (error) { return this.exclusive(() => deferVotes(this, error)); }
   }
@@ -88,7 +72,13 @@ export default class CeremonyRoom extends Actor {
       }
       case "joinEvent": return joinGuest(this, data);
       case "renameGuest": return joinGuest(this, data, true);
-      case "leave": return removeGuest(this, data.browser_key);
+      case "leave": {
+        // Public and unauthenticated: it only marks the device away. Votes are never removed here;
+        // only the host's remove_guest (admin-gated) deletes a guest.
+        const person = this.people[data.browser_key];
+        if (person) { person.last_seen = "1970-01-01T00:00:00.000Z"; await checkpoint(this); }
+        return { ok: true };
+      }
       case "reportGuestIssue": this.metrics.connFail += 1; await checkpoint(this); return { ok: true };
       case "getShowState": return showView(this);
       case "getHostSummary": return hostView(this);
@@ -109,12 +99,18 @@ export default class CeremonyRoom extends Actor {
     if (!this.meta?.initialized) return;
     await this.exclusive(async () => {
       try {
+        if (key === "joins") await flushJoins(this);
         if (key === "votes") await flushBallots(this);
         if (key === "close") await resumeClose(this);
         if (key === "projection") await projectState(this, "projectionRecovery");
       } catch (error) {
-        if (key === "votes") await deferVotes(this, error);
-        else await this.schedule(key, retryTime(error));
+        // Re-arm the wake even when the failure handler itself cannot write: pending votes must never wait for a later vote to be noticed.
+        try {
+          if (key === "votes") await deferVotes(this, error);
+          else await this.schedule(key, retryTime(error));
+        } catch {
+          await this.schedule(key, Date.now() + 5000);
+        }
       }
     });
   }

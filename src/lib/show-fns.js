@@ -21,7 +21,12 @@ export const getGuestContext = createServerFn({ method: "GET" })
   .handler(({ data, context }) => readRoom(context, "getGuestContext", data));
 export const joinEvent = createServerFn({ method: "POST" })
   .validator(z.object({ browser_key: key, display_name: z.string().trim().min(2).max(24), event }))
-  .handler(({ data, context }) => roomCall(context.getBase44(), data.event, "joinEvent", data));
+  .handler(async ({ data, context }) => {
+    const result = await roomCall(context.getBase44(), data.event, "joinEvent", data);
+    // A queued join is retryable: throw a 429 so the phone's join retry waits and lands the guest.
+    if (result?.pending) throw Object.assign(new Error("Joining, one moment"), { status: 429, retryAt: result.retryAt });
+    return result;
+  });
 export const renameGuest = createServerFn({ method: "POST" })
   .validator(z.object({ browser_key: key, display_name: z.string().trim().min(1).max(40), event }))
   .handler(({ data, context }) => roomCall(context.getBase44(), data.event, "renameGuest", data));
@@ -38,5 +43,5 @@ export const getHostSummary = createServerFn({ method: "GET" }).middleware([requ
   .handler(({ context }) => { assertEventAdmin(context); return readRoom(context, "getHostSummary"); });
 const hostActions = ["start_live", "open_voting", "close_voting", "reveal", "next", "back", "pause", "resume", "end", "restart", "set_joining", "set_voting_mode", "set_welcome_messages", "set_music_muted", "set_music_paused", "set_music_playing", "set_music_stopped", "remove_guest", "clear_guests", "clear_event", "play_egg"];
 export const hostAction = createServerFn({ method: "POST" }).middleware([requireUser])
-  .validator(z.object({ action: z.enum(hostActions), value: z.union([z.boolean(), z.string().max(160), z.number()]).optional(), award_uid: z.string().max(80).optional(), event }))
+  .validator(z.object({ action: z.enum(hostActions), value: z.union([z.boolean(), z.string().max(160), z.number()]).optional(), award_uid: z.string().max(80).optional(), confirm: z.string().max(10).optional(), event }))
   .handler(({ data, context }) => { assertEventAdmin(context); return roomCall(context.getBase44(), data.event, "hostAction", data); });
