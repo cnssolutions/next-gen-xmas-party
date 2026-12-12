@@ -106,7 +106,8 @@ export default function HostConsole() {
       try {
         // A dropped tap must never stop the show: one silent retry, but a
         // refusal from the server is respected instead of hammered.
-        const result = await withRetry(() => act({ data: { action, value } }));
+        const destructive = ["restart", "clear_guests", "clear_event"].includes(action);
+        const result = await withRetry(() => act({ data: { action, value, ...(destructive ? { confirm: "LIVE" } : {}) } }));
         if (result?.ok === false) {
           toast.error(
             result.reason === "no_awards"

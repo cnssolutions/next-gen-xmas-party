@@ -1,7 +1,9 @@
 import { readReport } from "./db.js";
 import { closesAtFor, toPublicState, votingWindowMs } from "./state.js";
 export const windowMs = room => room.meta.ns === "sim" && room.meta.expected > 0 ? 0 : room.meta.config.settings.mode === "timer" ? votingWindowMs(room.meta.config.settings) : 0;
-export const currentVotes = room => Object.values(room.meta.tallies[room.meta.state.current_award_uid] || {}).reduce((sum,n) => sum+n, 0);
+// Live counts come from accepted ballots (durable in the coordinator), not the committed tally, so
+// the host, projector and guests see a vote the moment it is confirmed. Results still use the committed tally.
+export const currentVotes = room => { const uid = room.meta.state.current_award_uid; return Object.values(room.ballots).filter(b => b.picks[uid]).length; };
 export function publicState(room) { const state = toPublicState(room.meta.state); const deadline = closesAtFor(state, windowMs(room)); return deadline && Date.now() >= deadline ? { ...state, votingStatus: "closed" } : state; }
 export function presence(room) {
   const people = Object.values(room.people).filter(p => p.id);
@@ -12,7 +14,7 @@ export function presence(room) {
 export function showView(room) {
   const state = publicState(room), p = presence(room);
   const recent = state.welcomeMessages ? p.recent : [];
-  const complete = room.meta.ballotKeys.filter(k => room.ballots[k]?.savedStatus === "submitted").length;
+  const complete = room.meta.ballotKeys.filter(k => room.ballots[k]?.status === "submitted").length;
   return { state, presence: { active: p.active, total: p.total, recent }, participants: p.active, recentJoins: recent, votes: state.votingMode === "pre" ? complete : currentVotes(room), voters: p.active, votingClosesAt: closesAtFor(state, windowMs(room)), serverNow: Date.now(), closing: room.meta.closing };
 }
 export function guestView(room, key) {
@@ -20,12 +22,12 @@ export function guestView(room, key) {
   const lineup = person ? room.meta.config.awards.map(a => ({ uid: a.uid, question: a.question, nominees: (a.nominees || []).map(n => ({ id: n.id, name: n.name })) })) : [];
   const open = state.votingStatus === "open" && !room.meta.closing;
   const currentAward = open && state.votingMode === "live" && state.phase === "question" ? lineup.find(a => a.uid === state.currentAwardUid) || lineup[state.index] || null : null;
-  const picks = ballot?.savedPicks || {};
-  return { event: room.meta.ns === "sim" ? "test" : "live", runId: room.meta.runId, started: state.showKind === "live", joiningOpen: state.joiningOpen, votingStatus: state.votingStatus, votingMode: state.votingMode, phase: state.phase, welcomeMessages: state.welcomeMessages, votingClosesAt: closesAtFor(state, windowMs(room)), windowMs: windowMs(room), serverNow: Date.now(), joined: !!person, name: person?.display_name || "", currentAward, myPick: currentAward ? picks[currentAward.uid] || "" : "", awards: open && state.votingMode === "pre" ? lineup : [], lineup, myPicks: { ...picks }, ballotStatus: ballot?.savedStatus || "none" };
+  const picks = ballot?.picks || {};
+  return { event: room.meta.ns === "sim" ? "test" : "live", runId: room.meta.runId, started: state.showKind === "live", joiningOpen: state.joiningOpen, votingStatus: state.votingStatus, votingMode: state.votingMode, phase: state.phase, welcomeMessages: state.welcomeMessages, votingClosesAt: closesAtFor(state, windowMs(room)), windowMs: windowMs(room), serverNow: Date.now(), joined: !!person, name: person?.display_name || "", currentAward, myPick: currentAward ? picks[currentAward.uid] || "" : "", awards: open && state.votingMode === "pre" ? lineup : [], lineup, myPicks: { ...picks }, ballotStatus: ballot?.status || "none" };
 }
 export function hostView(room) {
   const view = showView(room), p = presence(room);
-  return { ...view, presence: p, counts: { active: p.active, joined: p.total, complete: room.meta.ballotKeys.filter(k => room.ballots[k]?.savedStatus === "submitted").length, current: currentVotes(room) }, participants: p.devices.map(person => ({ id: person.id, name: person.display_name, joinedAt: person.joined_at, active: Date.parse(person.last_seen) >= Date.now() - 75000, status: room.ballots[person.browser_key]?.savedStatus || "not_started" })), lineup: room.meta.config.awards.map(a => ({ uid: a.uid, question: a.question, revealed: !!room.meta.results[a.uid] })), hasResults: Object.keys(room.meta.results).length > 0 };
+  return { ...view, presence: p, counts: { active: p.active, joined: p.total, complete: room.meta.ballotKeys.filter(k => room.ballots[k]?.status === "submitted").length, current: currentVotes(room) }, participants: p.devices.map(person => ({ id: person.id, name: person.display_name, joinedAt: person.joined_at, active: Date.parse(person.last_seen) >= Date.now() - 75000, status: room.ballots[person.browser_key]?.status || "not_started" })), lineup: room.meta.config.awards.map(a => ({ uid: a.uid, question: a.question, revealed: !!room.meta.results[a.uid] })), hasResults: Object.keys(room.meta.results).length > 0 };
 }
 export function loadStatus(room) {
   const state = publicState(room);

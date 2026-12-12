@@ -1,6 +1,7 @@
 import { checkpoint, listPages, readReport, scope } from "./db.js";
-import { flushBallots } from "./ledger.js";
+import { flushBallots, flushJoins } from "./ledger.js";
 export async function verifyRun(room) {
+  await flushJoins(room);
   await flushBallots(room);
   const raw = await listPages(room, "verify", "Ballot", { ...scope(room), run_id: room.meta.runId });
   const people = await listPages(room, "verify", "Participant", scope(room));

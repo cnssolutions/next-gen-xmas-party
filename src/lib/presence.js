@@ -15,7 +15,8 @@ const LEAVE_URL = "/api/public-routes/presence";
 let memoKey = "";
 
 function randomKey() {
-  return `ballot-${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
+  const id = globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
+  return `ballot-${id}`;
 }
 
 /** The stable per-browser id. Falls back to a session-only id if storage is blocked. */
