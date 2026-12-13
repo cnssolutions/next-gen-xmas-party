@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { base44 } from "@/api/base44Client";
-import { deviceKey, leaveNow } from "@/lib/presence";
+import { clearLeft, deviceKey, leaveNow, markLeft, wasLeft } from "@/lib/presence";
 import { joinUntilConfirmed, withRetry } from "@/lib/retry";
 import { screenFromRecord } from "@/lib/guestScreen";
 import { getGuestContext, joinEvent, presenceBeat, reportGuestIssue } from "@/lib/show-fns";
@@ -57,11 +57,19 @@ export default function useGuestSession(event = "live") {
   // One join loop at a time, and the name it is joining with.
   const joinLoop = useRef(false);
   const nameRef = useRef("");
+  // A departure the guest chose, and a counter that invalidates any reply that
+  // was already in the air when it happened.
+  const leftRef = useRef(false);
+  const epochRef = useRef(0);
 
   const sync = useCallback(
-    async (fresh = false) => {
+    async (fresh = false, allowWhileLeft = false) => {
       const key = keyRef.current;
       if (!key) return;
+      // A guest who left on purpose stays on the name screen: no polls, no
+      // retries, nothing that could pull them back into the party. The one
+      // exception is the single read that rebuilds that screen after a refresh.
+      if (leftRef.current && !allowWhileLeft) return;
       // A request that never answers on a bad phone signal must not lock the
       // screen for good: after a few seconds the next poll is allowed through.
       if (inFlight.current && Date.now() - startedAt.current < 9000) {
@@ -72,6 +80,8 @@ export default function useGuestSession(event = "live") {
       }
       inFlight.current = true;
       startedAt.current = Date.now();
+      // Anything that answers after the guest left is dropped, not drawn.
+      const epoch = epochRef.current;
       try {
         const result = await withRetry(() =>
           syncFn({
@@ -85,14 +95,17 @@ export default function useGuestSession(event = "live") {
             },
           }),
         );
-        if (!aliveRef.current) return;
+        if (!aliveRef.current || epoch !== epochRef.current) return;
         failsRef.current = 0;
         reportedRef.current = false;
         lastSyncRef.current = Date.now();
         // The server answers with this guest's real row, looking it up directly
         // when the shared list is a moment behind, so the screen always follows it.
         if (result) {
-          joinedRef.current = !!result.joined;
+          // The server keeps a departed guest's row and their votes, so it still
+          // calls that device joined. Only a deliberate join may say otherwise.
+          const joined = !!result.joined && !leftRef.current;
+          joinedRef.current = joined;
           // The room's clock, so the phone closes a question's vote at the same
           // instant the server does instead of waiting for a read.
           if (Number.isFinite(result.serverNow)) {
@@ -100,11 +113,11 @@ export default function useGuestSession(event = "live") {
           }
           const newRun = runIdRef.current && result.runId !== runIdRef.current;
           runIdRef.current = result.runId || "";
-          setContext(current => current && !newRun ? { ...result, myPicks: { ...current.myPicks, ...result.myPicks }, myPick: result.currentAward ? result.myPick || current.myPicks?.[result.currentAward.uid] || "" : "" } : result);
+          setContext(current => current && !newRun ? { ...result, joined, myPicks: { ...current.myPicks, ...result.myPicks }, myPick: result.currentAward ? result.myPick || current.myPicks?.[result.currentAward.uid] || "" : "" } : { ...result, joined });
         }
         setStatus("connected");
       } catch {
-        if (!aliveRef.current) return;
+        if (!aliveRef.current || epoch !== epochRef.current) return;
         failsRef.current += 1;
         // One missed poll keeps the last good screen and still reads as connected;
         // only a run of failures is worth telling the guest about.
@@ -139,9 +152,12 @@ export default function useGuestSession(event = "live") {
 
   useEffect(() => {
     aliveRef.current = true;
+    // A device that left on purpose opens on the name screen, even after a
+    // refresh: one read rebuilds that screen, and nothing joins on its own.
+    leftRef.current = wasLeft();
     const key = deviceKey();
     keyRef.current = key;
-    syncRef.current();
+    syncRef.current(false, leftRef.current);
 
     // Nothing is sent on the way out. A phone fires the same "page is closing"
     // event when the screen locks or another app is opened, and dropping the
@@ -179,6 +195,7 @@ export default function useGuestSession(event = "live") {
     // The safety net for a socket that never connected: one slow read, never a
     // clock that a room full of phones all hit at once.
     const poll = window.setInterval(() => {
+      if (leftRef.current) return;
       if (document.visibilityState !== "visible") return;
       syncRef.current();
     }, POLL_MS + Math.random() * 600);
@@ -224,6 +241,9 @@ export default function useGuestSession(event = "live") {
       setPendingName(name);
       setJoining(true);
       setJoinError("");
+      // Anything already in flight belongs to the screen before this attempt.
+      epochRef.current += 1;
+      const epoch = epochRef.current;
       try {
         // Waited out, not handed back: the guest keeps the connecting screen while
         // a busy window, a deferral or a dropped signal clears.
@@ -231,6 +251,7 @@ export default function useGuestSession(event = "live") {
           () => joinFn({ data: { browser_key: key, display_name: nameRef.current, event } }),
           { isCancelled: () => !aliveRef.current },
         );
+        if (epoch !== epochRef.current) return false;
         if (!result?.ok) {
           // Only a real refusal is shown to the guest — joining being closed is
           // not something another try can change.
@@ -242,6 +263,11 @@ export default function useGuestSession(event = "live") {
           setStatus("connected");
           return false;
         }
+        // Confirmed by the room, so this device is a guest again and the
+        // departure marker goes. The same browser key means the same participant
+        // row and the same ballot: no duplicate guest, no duplicate vote.
+        leftRef.current = false;
+        clearLeft();
         joinedRef.current = true;
         if (result.context) {
           runIdRef.current = result.context.runId || "";
@@ -272,13 +298,22 @@ export default function useGuestSession(event = "live") {
   /** Leave the party: out of the count now, back to the join form. */
   const leave = useCallback(async () => {
     const key = keyRef.current;
+    // Everything running for this guest stops here. The counter invalidates a
+    // reply that was already on its way, and the departure marker keeps the
+    // timers — and the server's own "still joined" answer — from walking the
+    // guest back into the party. Only an explicit join clears it.
+    epochRef.current += 1;
+    leftRef.current = true;
+    markLeft();
     joinedRef.current = false;
-    setContext(null);
     setJoinError("");
     setStatus("connected");
+    // Straight back to the name screen, keeping the lineup and the picks already
+    // made. The guest's row and every vote they cast stay on the server untouched.
+    setContext((current) =>
+      current ? { ...current, joined: false, currentAward: null, awards: [] } : current,
+    );
     await leaveNow(key, event);
-    // Rebuild the join screen at once rather than waiting for the slow safety sync.
-    syncRef.current();
   }, [event]);
 
   return {
@@ -290,6 +325,8 @@ export default function useGuestSession(event = "live") {
     joining,
     joinError,
     pendingName,
+    // Read live, so an in-flight retry loop stops the instant the guest leaves.
+    hasLeft: () => leftRef.current,
     refresh: () => sync(),
     updateContext: setContext,
   };

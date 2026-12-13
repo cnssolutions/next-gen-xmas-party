@@ -109,3 +109,37 @@ export function sendLeave(browserKey) {
     // nothing left to try
   }
 }
+
+const LEFT_STORE = "ngx-left";
+
+/**
+ * A departure the guest chose, remembered on the device.
+ *
+ * Leaving keeps the guest's row and every vote they cast — only the host can
+ * remove a guest — so the server still reports this device as joined. This
+ * marker is what stops a refresh, a poll or a slow reply from walking them back
+ * into a party they walked out of. It is cleared the moment they join again.
+ */
+export function markLeft() {
+  try {
+    window.localStorage.setItem(LEFT_STORE, "1");
+  } catch {
+    // storage can be blocked; the in-memory flag still covers this session
+  }
+}
+
+export function clearLeft() {
+  try {
+    window.localStorage.removeItem(LEFT_STORE);
+  } catch {
+    // nothing to clear
+  }
+}
+
+export function wasLeft() {
+  try {
+    return window.localStorage.getItem(LEFT_STORE) === "1";
+  } catch {
+    return false;
+  }
+}

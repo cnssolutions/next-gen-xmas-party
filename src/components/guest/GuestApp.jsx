@@ -19,7 +19,7 @@ const STATUS_LABEL = {
 };
 
 export default function GuestApp({ settings, event = "live" }) {
-  const { context, key, status, join, leave, joining, joinError, pendingName, refresh, updateContext } =
+  const { context, key, status, join, leave, joining, joinError, pendingName, hasLeft, refresh, updateContext } =
     useGuestSession(event);
   const submitFn = useServerFn(submitBallot);
   const renameFn = useServerFn(renameGuest);
@@ -61,7 +61,10 @@ export default function GuestApp({ settings, event = "live" }) {
           base: 700,
           shouldStop: () => {
             const now = liveRef.current;
-            return !now || now.votingStatus !== "open" || now.currentAward?.uid !== award.uid;
+            // A guest who left stops trying at once; nothing more is sent for them.
+            return (
+              hasLeft() || !now || now.votingStatus !== "open" || now.currentAward?.uid !== award.uid
+            );
           },
         },
       );
@@ -183,8 +186,10 @@ export default function GuestApp({ settings, event = "live" }) {
         );
       }
       return (
-        <div>
-          <h1 className="text-2xl font-semibold" style={{ fontFamily: font }}>
+        // Cream on the dark card, so this screen is readable instead of a
+        // near-black heading on a near-black panel.
+        <div style={{ fontFamily: font, color }}>
+          <h1 className="text-2xl font-semibold">
             {status === "offline" ? "No connection yet" : "One moment…"}
           </h1>
           <p className="mt-2 text-sm opacity-70">
@@ -316,7 +321,11 @@ export default function GuestApp({ settings, event = "live" }) {
               {notice}
             </p>
           ) : null}
-          <StatusPill status={status} accent={accent} />
+          {/* Never claim a connection the screen does not have. */}
+          <StatusPill
+            status={!context && status === "connected" ? "connecting" : status}
+            accent={accent}
+          />
         </div>
       </div>
     </main>
