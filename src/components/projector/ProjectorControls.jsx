@@ -7,8 +7,10 @@ import {
   Maximize2,
   Pause,
   Play,
+  RefreshCw,
   RotateCcw,
   SlidersHorizontal,
+  Square,
   Trophy,
   Volume2,
   VolumeX,
@@ -95,6 +97,24 @@ export default function ProjectorControls({ state, busy, accent, onAction, canPr
     onAction?.(item.action, item.value);
   };
 
+  // Ending and restarting change the whole room, so they ask first. Restarting
+  // the live event clears this run's votes, and carries the confirmation the
+  // room requires for it.
+  const endShow = () => {
+    if (!window.confirm("End the show on the projector?")) return;
+    onAction?.("end");
+  };
+
+  const restartGame = () => {
+    if (
+      !window.confirm(
+        "Restart the game? This clears this run's votes and results and puts the welcome screen back up. Guests stay joined.",
+      )
+    )
+      return;
+    onAction?.("restart", undefined, true);
+  };
+
   return (
     <div className="pointer-events-none absolute inset-0 z-40">
       {open ? (
@@ -145,6 +165,31 @@ export default function ProjectorControls({ state, busy, accent, onAction, canPr
                     </button>
                   );
                 })}
+              </div>
+
+              <div className="mt-2 flex gap-1.5 border-t border-white/10 pt-2">
+                {live ? (
+                  <button
+                    type="button"
+                    onClick={endShow}
+                    disabled={!!busy}
+                    data-testid="projector-end"
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.03] px-2 py-1.5 text-[9px] uppercase tracking-[0.1em] text-white/55 transition hover:bg-white/[0.09] hover:text-white disabled:opacity-40"
+                  >
+                    <Square size={11} />
+                    End show
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={restartGame}
+                  disabled={!!busy}
+                  data-testid="projector-restart"
+                  className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.03] px-2 py-1.5 text-[9px] uppercase tracking-[0.1em] text-white/55 transition hover:bg-white/[0.09] hover:text-white disabled:opacity-40"
+                >
+                  <RefreshCw size={11} />
+                  Restart
+                </button>
               </div>
             </>
           ) : (

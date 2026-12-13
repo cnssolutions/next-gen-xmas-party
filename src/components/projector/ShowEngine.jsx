@@ -144,7 +144,7 @@ export default function ShowEngine({ bundle, settings, start }) {
    * makes a late tap harmless, so the two control devices can never fight.
    */
   const command = useCallback(
-    async (action, value) => {
+    async (action, value, confirm) => {
       if (sending.current) return;
       sending.current = true;
       setBusy(action);
@@ -152,7 +152,15 @@ export default function ShowEngine({ bundle, settings, start }) {
       // command, aimed at the same stage. The room applies it at most once and
       // drops it if the show has already moved on, so a retried tap that arrives
       // late can never move the ceremony twice.
-      const data = { action, value, command_id: newCommandId(), expect: stageOf(state) };
+      const data = {
+        action,
+        value,
+        command_id: newCommandId(),
+        expect: stageOf(state),
+        // Restarting the live event erases this run's votes, so the room asks
+        // for the same confirmation the host screen sends.
+        ...(confirm ? { confirm: "LIVE" } : {}),
+      };
       try {
         await retryWithin(() => act({ data }), { budgetMs: 30000, base: 900 });
       } catch {
