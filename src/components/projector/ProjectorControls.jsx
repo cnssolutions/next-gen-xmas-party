@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ChevronLeft,
   ChevronRight,
   Eye,
+  Lock,
   Maximize2,
   Pause,
   Play,
@@ -15,69 +16,29 @@ import {
   X,
 } from "lucide-react";
 import { toggleFullscreen } from "@/lib/presenter";
-
-/** How close to the bottom-right corner the pointer has to get. */
-const CORNER = 140;
-/** How long the panel waits once the pointer has left it. */
-const HIDE_MS = 3000;
+import { useAuth } from "@/lib/AuthContext";
 
 /**
  * The projector's own controls, kept off the presentation until a presenter asks
- * for them. They float above the stage and never move or resize it.
+ * for them. A small button in the bottom-right corner opens the panel, and the
+ * same button — labelled Hide — closes it. Nothing else moves or resizes the stage.
  *
- * Only rendered for a signed-in event admin: an unauthenticated viewer sees the
- * ceremony and nothing else. The room itself checks the role again on every
- * command, so hiding the panel is convenience, not the boundary.
+ * Only a signed-in event admin gets the real panel; anyone else is told to sign
+ * in. The room checks the role again on every command, so this is convenience,
+ * not the boundary.
  */
-export default function ProjectorControls({ state, busy, accent, onAction }) {
+export default function ProjectorControls({ state, busy, accent, onAction, canPresent }) {
   const [open, setOpen] = useState(false);
-  const hovering = useRef(false);
-  const timer = useRef(null);
-
-  const clear = useCallback(() => {
-    if (timer.current) {
-      window.clearTimeout(timer.current);
-      timer.current = null;
-    }
-  }, []);
-
-  const close = useCallback(() => {
-    clear();
-    hovering.current = false;
-    setOpen(false);
-  }, [clear]);
-
-  const arm = useCallback(() => {
-    clear();
-    timer.current = window.setTimeout(close, HIDE_MS);
-  }, [clear, close]);
-
-  useEffect(() => () => clear(), [clear]);
-
-  // The corner is the trigger. Anywhere else counts as leaving, so the panel
-  // steps aside three seconds after the pointer stops moving.
-  useEffect(() => {
-    const onMove = (event) => {
-      if (event.clientX > window.innerWidth - CORNER && event.clientY > window.innerHeight - CORNER) {
-        clear();
-        setOpen(true);
-        return;
-      }
-      if (!open || hovering.current) return;
-      arm();
-    };
-    window.addEventListener("mousemove", onMove);
-    return () => window.removeEventListener("mousemove", onMove);
-  }, [open, arm, clear]);
+  const { navigateToLogin } = useAuth();
 
   useEffect(() => {
     if (!open) return undefined;
     const onKey = (event) => {
-      if (event.key === "Escape") close();
+      if (event.key === "Escape") setOpen(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, close]);
+  }, [open]);
 
   const live = state?.showKind === "live";
   const onResults = state?.phase === "results";
@@ -136,74 +97,85 @@ export default function ProjectorControls({ state, busy, accent, onAction }) {
 
   return (
     <div className="pointer-events-none absolute inset-0 z-40">
-      {!open ? (
-        <button
-          type="button"
-          onClick={() => setOpen(true)}
-          aria-label="Presenter controls"
-          title="Presenter controls"
-          data-testid="projector-controls-trigger"
-          className="pointer-events-auto absolute bottom-0 right-0 flex h-10 w-10 items-center justify-center text-white/20 transition hover:text-white/70"
-        >
-          <SlidersHorizontal size={14} />
-        </button>
-      ) : null}
-
       {open ? (
         <div
-          onMouseEnter={() => {
-            hovering.current = true;
-            clear();
-          }}
-          onMouseLeave={() => {
-            hovering.current = false;
-            arm();
-          }}
           data-testid="projector-controls"
-          className="pointer-events-auto absolute bottom-3 right-3 w-[252px] rounded-2xl border border-white/10 bg-black/85 p-2.5 shadow-2xl backdrop-blur-md"
+          className="pointer-events-auto absolute bottom-14 right-3 z-[95] w-[252px] rounded-2xl border border-white/15 bg-black/90 p-2.5 shadow-2xl backdrop-blur-md"
         >
           <div className="mb-2 flex items-center justify-between px-0.5">
-            <span className="text-[9px] uppercase tracking-[0.22em] text-white/40">Presenter</span>
+            <span className="text-[9px] uppercase tracking-[0.22em] text-white/40">
+              {canPresent ? "Presenter" : "Controls"}
+            </span>
             <button
               type="button"
-              onClick={close}
+              onClick={() => setOpen(false)}
               aria-label="Hide controls"
-              className="rounded-full p-0.5 text-white/35 transition hover:text-white"
+              className="rounded-full p-0.5 text-white/40 transition hover:text-white"
             >
               <X size={13} />
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => send(primary)}
-            disabled={!!busy}
-            data-testid="projector-primary"
-            className="w-full rounded-xl px-3 py-2.5 text-[11px] font-semibold uppercase tracking-[0.14em] transition disabled:opacity-40"
-            style={{ background: accent || "#c9a45f", color: "#12241b" }}
-          >
-            {primary.label}
-          </button>
+          {canPresent ? (
+            <>
+              <button
+                type="button"
+                onClick={() => send(primary)}
+                disabled={!!busy}
+                data-testid="projector-primary"
+                className="w-full rounded-xl px-3 py-2.5 text-[11px] font-semibold uppercase tracking-[0.14em] transition disabled:opacity-40"
+                style={{ background: accent || "#c9a45f", color: "#12241b" }}
+              >
+                {primary.label}
+              </button>
 
-          <div className="mt-2 grid grid-cols-2 gap-1.5">
-            {items.map((item) => {
-              const Icon = item.icon;
-              return (
-                <button
-                  key={`${item.action}-${item.label}`}
-                  type="button"
-                  onClick={() => send(item)}
-                  disabled={!!busy}
-                  className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-2 py-1.5 text-[9px] uppercase tracking-[0.1em] text-white/70 transition hover:bg-white/[0.09] hover:text-white disabled:opacity-40"
-                >
-                  <Icon size={12} />
-                  <span className="truncate">{item.label}</span>
-                </button>
-              );
-            })}
-          </div>
+              <div className="mt-2 grid grid-cols-2 gap-1.5">
+                {items.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={`${item.action}-${item.label}`}
+                      type="button"
+                      onClick={() => send(item)}
+                      disabled={!!busy}
+                      className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-2 py-1.5 text-[9px] uppercase tracking-[0.1em] text-white/70 transition hover:bg-white/[0.09] hover:text-white disabled:opacity-40"
+                    >
+                      <Icon size={12} />
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          ) : (
+            <div className="px-0.5 pb-0.5">
+              <p className="text-[11px] leading-relaxed text-white/70">
+                Sign in as an event admin to start and control the show.
+              </p>
+              <button
+                type="button"
+                onClick={navigateToLogin}
+                className="mt-2 w-full rounded-lg px-3 py-2 text-[10px] font-semibold uppercase tracking-[0.14em]"
+                style={{ background: accent || "#c9a45f", color: "#12241b" }}
+              >
+                Sign in
+              </button>
+            </div>
+          )}
         </div>
       ) : null}
+
+      <button
+        type="button"
+        onClick={() => setOpen((value) => !value)}
+        aria-label={open ? "Hide presenter controls" : "Show presenter controls"}
+        title={open ? "Hide presenter controls" : "Show presenter controls"}
+        data-testid="projector-controls-trigger"
+        className="pointer-events-auto absolute bottom-3 right-3 z-[95] flex items-center gap-1.5 rounded-full border border-white/25 bg-black/75 px-3 py-1.5 text-[9px] font-semibold uppercase tracking-[0.16em] text-white/80 shadow-lg backdrop-blur transition hover:bg-black/90 hover:text-white"
+      >
+        {canPresent ? <SlidersHorizontal size={12} /> : <Lock size={12} />}
+        {open ? "Hide" : "Controls"}
+      </button>
     </div>
   );
 }

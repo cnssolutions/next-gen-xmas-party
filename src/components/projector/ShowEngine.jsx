@@ -29,7 +29,7 @@ export default function ShowEngine({ bundle, settings, start }) {
   const router = useRouter();
   const loadState = useServerFn(getShowState);
   const act = useServerFn(hostAction);
-  const { user } = useAuth();
+  const { user, isLoadingAuth } = useAuth();
   // The panel is for a signed-in event admin only. The room checks the role
   // again on every command, so this hides the controls without being the boundary.
   const canPresent = user?.role === "admin";
@@ -370,9 +370,15 @@ export default function ShowEngine({ bundle, settings, start }) {
         votingClosesAt={live.votingClosesAt || 0}
         withBackground
       />
-      {canPresent ? (
-        <ProjectorControls state={state} busy={busy} accent={accent} onAction={command} />
-      ) : null}
+      {isLoadingAuth ? null : (
+        <ProjectorControls
+          state={state}
+          busy={busy}
+          accent={accent}
+          onAction={command}
+          canPresent={canPresent}
+        />
+      )}
     </div>
   );
 }
