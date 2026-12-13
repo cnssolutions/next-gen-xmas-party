@@ -1,5 +1,7 @@
 import { phaseElapsedMs, toPublicState } from "./state.js";
-export const ACTIONS = ["start_live", "open_voting", "close_voting", "reveal", "next", "back", "pause", "resume", "end", "restart", "set_joining", "set_voting_mode", "set_welcome_messages", "set_music_muted", "set_music_paused", "set_music_playing", "set_music_stopped", "remove_guest", "clear_guests", "clear_event", "play_egg"];
+// The reveal build the screens animate, kept in step with src/lib/reveal.js.
+const REVEAL_FILL_MS = 8000;
+export const ACTIONS = ["start_live", "open_voting", "close_voting", "reveal", "reveal_winner", "next", "back", "pause", "resume", "end", "restart", "set_joining", "set_voting_mode", "set_welcome_messages", "set_music_muted", "set_music_paused", "set_music_playing", "set_music_stopped", "remove_guest", "clear_guests", "clear_event", "play_egg"];
 export function actionPatch(state, lineup, action, value) {
   const current = toPublicState(state);
   const now = Date.now();
@@ -15,6 +17,8 @@ export function actionPatch(state, lineup, action, value) {
       phase(Math.max(0, Math.min(lineup.length - 1, from + (action === "next" ? 1 : -1))), current.votingMode === "live" ? "open" : "closed"); break;
     }
     case "reveal": Object.assign(patch, { phase: "results", paused: false, phase_started_at: now, phase_offset_ms: 0 }); break;
+    // Straight to the winner: the build is already complete when a screen reads it.
+    case "reveal_winner": Object.assign(patch, { phase: "results", paused: false, phase_started_at: now - REVEAL_FILL_MS, phase_offset_ms: 0 }); break;
     case "pause": Object.assign(patch, { paused: true, phase_offset_ms: elapsed }); break;
     case "resume": Object.assign(patch, { paused: false, phase_started_at: now }); break;
     case "end": Object.assign(patch, { show_kind: "", phase: "question", paused: false, phase_started_at: 0, phase_offset_ms: 0, index: 0, current_award_uid: "" }); break;

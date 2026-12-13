@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { X } from "lucide-react";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import { getHostSummary, hostAction } from "@/lib/show-fns";
+import GuestList from "@/components/host/GuestList";
 import HostPreview from "@/components/host/HostPreview";
 import HostRemote from "@/components/host/HostRemote";
+import HostStats from "@/components/host/HostStats";
+import { newCommandId, stageOf } from "@/lib/presenter";
 import MasterMusicControl from "@/components/admin/MasterMusicControl";
 import { getEventSettings } from "@/lib/server-fns";
 import { failureText, withRetry } from "@/lib/retry";
@@ -18,6 +20,10 @@ import { base44 } from "@/api/base44Client";
  * over the live socket, so this poll only refreshes counts and names.
  */
 const POLL_MS = 8000;
+
+// Stable empties, so the memoised panels below only redraw on real changes.
+const NOBODY = [];
+const NO_COUNTS = { joined: 0, complete: 0, current: 0 };
 
 const BTN =
   "rounded-xl px-4 py-3 text-xs font-semibold uppercase tracking-[0.14em] transition disabled:opacity-40";
@@ -39,6 +45,8 @@ export default function HostConsole() {
   const offset = useRef(0);
   const firing = useRef(0);
   const inFlight = useRef(false);
+  // A second press while a command is in flight is dropped, never queued.
+  const sending = useRef(false);
 
   const refresh = useCallback(async () => {
     // One request at a time: a slow answer must never stack up behind itself.
@@ -82,8 +90,13 @@ export default function HostConsole() {
     };
   }, [refresh, settingsFn]);
 
+  // The pushed record is always the newest thing the server has written.
+  const state = pushed || summary?.state;
+
   const run = useCallback(
-    async (action, value) => {
+    // `quiet` is for the auto-advance clock: another device beating it to the
+    // next stage is normal, not something to report to the host.
+    async (action, value, quiet = false) => {
       if (action === "end" && !window.confirm("End the show on the projector?")) return;
       if (
         action === "restart" &&
@@ -102,20 +115,35 @@ export default function HostConsole() {
         !window.confirm("Clear every ballot, participant and result? This cannot be undone.")
       )
         return;
+      if (sending.current) return;
+      sending.current = true;
       setBusy(action);
       try {
         // A dropped tap must never stop the show: one silent retry, but a
-        // refusal from the server is respected instead of hammered.
+        // refusal from the server is respected instead of hammered. The retry
+        // carries the same command id, so a command that did land is never
+        // applied a second time.
+        const commandId = newCommandId();
+        const expect = stageOf(state);
         const destructive = ["restart", "clear_guests", "clear_event"].includes(action);
-        const result = await withRetry(() => act({ data: { action, value, ...(destructive ? { confirm: "LIVE" } : {}) } }));
+        const result = await withRetry(() =>
+          act({
+            data: { action, value, command_id: commandId, expect, ...(destructive ? { confirm: "LIVE" } : {}) },
+          }),
+        );
         if (result?.ok === false) {
-          toast.error(
-            result.reason === "no_awards"
-              ? "Add questions in Admin first."
-              : result.reason === "no_egg"
-                ? "No clip is set to “when I press Play Easter egg” for this moment."
-                : "That did not work.",
-          );
+          if (result.reason === "stale") {
+            // The other control device got there first; the screen catches up.
+            if (!quiet) toast.info("The show has already moved on.");
+          } else {
+            toast.error(
+              result.reason === "no_awards"
+                ? "Add questions in Admin first."
+                : result.reason === "no_egg"
+                  ? "No clip is set to “when I press Play Easter egg” for this moment."
+                  : "That did not work.",
+            );
+          }
         } else if (result?.pending) {
           toast.info(result.message || "Closing is saved and will resume automatically.");
         } else if (result?.message) {
@@ -127,14 +155,13 @@ export default function HostConsole() {
         // server and a signed-out browser are told apart.
         toast.error(failureText(error, action === "restart" ? "Restart" : "That tap"));
       } finally {
+        sending.current = false;
         setBusy("");
       }
     },
-    [act, refresh],
+    [act, refresh, state],
   );
 
-  // The pushed record is always the newest thing the server has written.
-  const state = pushed || summary?.state;
   const auto = settings?.mode === "timer";
 
   /* Auto mode: the host page advances the ceremony on the saved timings. */
@@ -149,20 +176,20 @@ export default function HostConsole() {
       if (state.votingMode === "live" || state.votingStatus === "open") {
         // Closing live voting also tallies and reveals, so the timer needs one tap.
         firing.current = Date.now();
-        run("close_voting");
+        run("close_voting", undefined, true);
       } else if (state.votingStatus === "closed") {
         firing.current = Date.now();
-        run("reveal");
+        run("reveal", undefined, true);
       }
     } else if (state.phase === "results" && elapsed >= total) {
       firing.current = Date.now();
-      run("next");
+      run("next", undefined, true);
     }
   }, [state, settings, auto, busy, now, run, summary?.closing]);
 
   // Two missed polls still counts as live: a slow answer is not a lost connection.
   const connected = Date.now() - lastOk < 12000;
-  const counts = summary?.counts || { joined: 0, complete: 0, current: 0 };
+  const counts = summary?.counts || NO_COUNTS;
   const lineup = summary?.lineup || [];
   const index = state?.index || 0;
   const current = lineup[Math.min(index, Math.max(0, lineup.length - 1))];
@@ -201,41 +228,7 @@ export default function HostConsole() {
         <HostRemote state={state} busy={!!busy || !!summary?.closing} onAction={run} />
         {summary?.closing ? <p className="mt-3 text-sm text-muted-foreground" role="status">Closing is saved. Results will appear when persistence resumes; this question is not lost.</p> : null}
 
-        <section className="mt-4 grid grid-cols-2 gap-2 text-xs">
-          <Chip label="Joining" value={state?.joiningOpen ? "Open" : "Closed"} good={state?.joiningOpen} />
-          <Chip
-            label="Voting"
-            value={state?.votingStatus === "open" ? "Open" : state?.votingStatus === "closed" ? "Closed" : "Not open"}
-            good={state?.votingStatus === "open"}
-          />
-          <Chip
-            label="Guests here now"
-            value={String(counts.active ?? 0)}
-            good={(counts.active ?? 0) > 0}
-          />
-          <Chip
-            label={state?.votingMode === "pre" ? "Ballots in" : "Votes this question"}
-            value={
-              state?.votingMode === "pre"
-                ? `${counts.complete ?? 0} / ${counts.active ?? 0}`
-                : `${counts.current ?? 0} / ${counts.active ?? 0}`
-            }
-          />
-          <Chip label="Joined in total" value={String(counts.joined)} />
-          <Chip
-            label="Music"
-            value={
-              state?.musicStopped
-                ? "Stopped"
-                : state?.musicPaused
-                  ? "Paused"
-                  : state?.musicMuted
-                    ? "Muted"
-                    : "Playing"
-            }
-            good={!state?.musicMuted && !state?.musicPaused && !state?.musicStopped}
-          />
-        </section>
+        <HostStats state={state} counts={counts} />
 
         <section className="mt-4 rounded-2xl border border-white/10 bg-white/[0.03] p-4">
           <p className="text-[10px] uppercase tracking-[0.2em] text-white/40">Now</p>
@@ -334,43 +327,7 @@ export default function HostConsole() {
             </div>
           </div>
           <div className="mt-2 max-h-64 space-y-1.5 overflow-y-auto">
-            {(summary?.participants || []).length ? (
-              summary.participants.map((person) => (
-                <div
-                  key={person.id}
-                  className="flex items-center justify-between rounded-lg border border-white/8 bg-white/[0.02] px-3 py-2 text-sm"
-                >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <span
-                      className="h-1.5 w-1.5 shrink-0 rounded-full"
-                      style={{ background: person.active ? "#6ee7b7" : "rgba(255,255,255,0.25)" }}
-                    />
-                    <span className="truncate">{person.name}</span>
-                  </span>
-                  <span className="flex items-center gap-2">
-                    <span className="text-[10px] uppercase tracking-[0.14em] text-white/40">
-                      {person.status === "submitted"
-                        ? "Submitted"
-                        : person.status === "draft"
-                          ? "In progress"
-                          : "Not started"}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => run("remove_guest", person.id)}
-                      disabled={!!busy}
-                      aria-label={`Remove ${person.name}`}
-                      title="Remove this guest"
-                      className="rounded-full p-1 text-white/25 transition hover:bg-red-400/10 hover:text-red-300 disabled:opacity-40"
-                    >
-                      <X size={13} />
-                    </button>
-                  </span>
-                </div>
-              ))
-            ) : (
-              <p className="py-3 text-center text-xs text-white/35">No one has joined yet.</p>
-            )}
+            <GuestList participants={summary?.participants || NOBODY} busy={!!busy} onRemove={run} />
           </div>
         </section>
 
@@ -382,20 +339,5 @@ export default function HostConsole() {
         </p>
       </div>
     </main>
-  );
-}
-
-function Chip({ label, value, good }) {
-  return (
-    <div className="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2">
-      <p className="text-[9px] uppercase tracking-[0.16em] text-white/35">{label}</p>
-      <p
-        className={`mt-0.5 text-sm ${
-          good === undefined ? "text-white/80" : good ? "text-emerald-300" : "text-amber-300"
-        }`}
-      >
-        {value}
-      </p>
-    </div>
   );
 }

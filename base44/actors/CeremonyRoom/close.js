@@ -106,9 +106,24 @@ export async function removeGuest(room, key) {
   return { ok: true, message: "Guest removed." };
 }
 const DESTRUCTIVE = ["clear_event", "clear_guests", "restart"];
+// How many tap identities the room remembers. Two presenters, a retried request
+// and a double tap all fit well inside this.
+const APPLIED_LIMIT = 40;
 export async function hostCommand(room, data) {
   const { action, value } = data;
   if (!ACTIONS.includes(action)) return { ok: false, reason: "bad_action" };
+  // A tap is applied at most once, however many times it reaches the room. A
+  // retried request carries the same id, so it answers with the current state
+  // instead of moving the show a second time.
+  const commandId = typeof data.command_id === "string" ? data.command_id.slice(0, 80) : "";
+  const applied = room.meta.appliedCommands || [];
+  if (commandId && applied.includes(commandId)) return { ok: true, duplicate: true, state: toPublicState(room.meta.state), message: "Already applied." };
+  // A command aimed at a stage the show has left is dropped, never applied late:
+  // a delayed tap must not close or reveal a question it never saw.
+  const expect = data.expect;
+  if (expect && (Number(expect.index) !== (Number(room.meta.state.index) || 0) || (expect.phase && expect.phase !== (room.meta.state.phase || "question")))) {
+    return { ok: false, reason: "stale", state: toPublicState(room.meta.state), message: "The show has moved on. Check the screen." };
+  }
   if (room.meta.ns === "live" && DESTRUCTIVE.includes(action) && data.confirm !== "LIVE") return { ok: false, reason: "confirm_required", message: "That would erase live guests or votes. Confirm it on the host screen first." };
   if (["clear_event", "clear_guests", "restart"].includes(action)) return resetEvent(room, action, data.expected || 0);
   if (action === "remove_guest") return removeGuest(room, Object.keys(room.people).find(key => room.people[key].id === value));
@@ -121,6 +136,9 @@ export async function hostCommand(room, data) {
   if (result.error) return { ok: false, reason: result.error };
   Object.assign(room.meta.state, result.patch);
   if (action === "end") room.meta.endedAt = new Date().toISOString();
+  // Remembered before the write, so a response lost on the way back still leaves
+  // the retry with nothing left to do.
+  if (commandId) room.meta.appliedCommands = [...applied, commandId].slice(-APPLIED_LIMIT);
   room.meta.projectionPending = true;
   await checkpoint(room);
   try { await projectState(room); }

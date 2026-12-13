@@ -48,7 +48,17 @@ export const submitBallot = createServerFn({ method: "POST" })
   .handler(({ data, context }) => roomCall(context.getBase44(), data.event, "submitBallot", data));
 export const getHostSummary = createServerFn({ method: "GET" }).middleware([requireUser])
   .handler(({ context }) => { assertEventAdmin(context); return readRoom(context, "getHostSummary"); });
-const hostActions = ["start_live", "open_voting", "close_voting", "reveal", "next", "back", "pause", "resume", "end", "restart", "set_joining", "set_voting_mode", "set_welcome_messages", "set_music_muted", "set_music_paused", "set_music_playing", "set_music_stopped", "remove_guest", "clear_guests", "clear_event", "play_egg"];
+const hostActions = ["start_live", "open_voting", "close_voting", "reveal", "reveal_winner", "next", "back", "pause", "resume", "end", "restart", "set_joining", "set_voting_mode", "set_welcome_messages", "set_music_muted", "set_music_paused", "set_music_playing", "set_music_stopped", "remove_guest", "clear_guests", "clear_event", "play_egg"];
 export const hostAction = createServerFn({ method: "POST" }).middleware([requireUser])
-  .validator(z.object({ action: z.enum(hostActions), value: z.union([z.boolean(), z.string().max(160), z.number()]).optional(), award_uid: z.string().max(80).optional(), confirm: z.string().max(10).optional(), event }))
-  .handler(({ data, context }) => { assertEventAdmin(context); return roomCall(context.getBase44(), data.event, "hostAction", data); });
+  .validator(z.object({ action: z.enum(hostActions), value: z.union([z.boolean(), z.string().max(160), z.number()]).optional(), award_uid: z.string().max(80).optional(), confirm: z.string().max(10).optional(), command_id: z.string().max(80).optional(), expect: z.object({ index: z.number().int().min(0).max(9999), phase: z.enum(["question", "results"]).optional() }).optional(), event }))
+  .handler(async ({ data, context }) => {
+    assertEventAdmin(context);
+    const result = await roomCall(context.getBase44(), data.event, "hostAction", data);
+    // A room deployed before the fast-forward existed answers bad_action; replaying
+    // the reveal build is the same moment, simply animated. Once the room carries
+    // the action this branch never runs.
+    if (data.action === "reveal_winner" && result?.reason === "bad_action") {
+      return roomCall(context.getBase44(), data.event, "hostAction", { ...data, action: "reveal" });
+    }
+    return result;
+  });

@@ -3,12 +3,15 @@ import { useRouter } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import CeremonyStage from "@/components/stage/CeremonyStage";
 import LiveStage from "@/components/projector/LiveStage";
+import ProjectorControls from "@/components/projector/ProjectorControls";
 import useTimeline from "@/hooks/use-timeline";
 import { phaseSeconds } from "@/lib/eventSettings";
 import { buildRehearsal, templateMap } from "@/lib/awards";
 import { clipFor } from "@/lib/backgrounds";
 import { base44 } from "@/api/base44Client";
-import { getShowState } from "@/lib/show-fns";
+import { useAuth } from "@/lib/AuthContext";
+import { getShowState, hostAction } from "@/lib/show-fns";
+import { newCommandId, stageOf, toggleFullscreen } from "@/lib/presenter";
 import { phaseElapsedMs, showLineup, toPublicState } from "@/lib/showState";
 import { REVEAL_FILL_MS } from "@/lib/reveal";
 
@@ -24,6 +27,13 @@ import { REVEAL_FILL_MS } from "@/lib/reveal";
 export default function ShowEngine({ bundle, settings, start }) {
   const router = useRouter();
   const loadState = useServerFn(getShowState);
+  const act = useServerFn(hostAction);
+  const { user } = useAuth();
+  // The panel is for a signed-in event admin only. The room checks the role
+  // again on every command, so this hides the controls without being the boundary.
+  const canPresent = user?.role === "admin";
+  const [busy, setBusy] = useState("");
+  const sending = useRef(false);
 
   const [live, setLive] = useState(() => ({
     state: bundle.state,
@@ -128,6 +138,29 @@ export default function ShowEngine({ bundle, settings, start }) {
 
   const state = live.state || bundle.state;
 
+  /**
+   * One tap, one command. The id makes a retry harmless and the expected stage
+   * makes a late tap harmless, so the two control devices can never fight.
+   */
+  const command = useCallback(
+    async (action, value) => {
+      if (sending.current) return;
+      sending.current = true;
+      setBusy(action);
+      try {
+        await act({
+          data: { action, value, command_id: newCommandId(), expect: stageOf(state) },
+        });
+      } catch {
+        // The screen keeps showing the room's own state; the next tap tries again.
+      } finally {
+        sending.current = false;
+        setBusy("");
+      }
+    },
+    [act, state],
+  );
+
   /* ------------------------------------------------------------- rehearsal */
 
   const startRehearsal = useCallback(() => {
@@ -228,21 +261,32 @@ export default function ShowEngine({ bundle, settings, start }) {
   useEffect(() => {
     const onKey = (event) => {
       if (event.key === "f" || event.key === "F") {
-        if (document.fullscreenElement) document.exitFullscreen?.();
-        else document.documentElement.requestFullscreen?.().catch(() => {});
+        toggleFullscreen();
+        return;
       }
-      if (!rehearsal) return;
+      if (rehearsal) {
+        if (event.code === "Space") {
+          event.preventDefault();
+          togglePause();
+        }
+        if (event.key === "ArrowRight") advance();
+        if (event.key === "ArrowLeft") step(-1);
+        if (event.key === "Escape") setRehearsal(null);
+        return;
+      }
+      // The live show answers the same keys, so a presenter never has to reach
+      // for the panel in the middle of a ceremony.
+      if (!canPresent || !state || state.showKind !== "live") return;
       if (event.code === "Space") {
         event.preventDefault();
-        togglePause();
+        command(state.paused ? "resume" : "pause");
       }
-      if (event.key === "ArrowRight") advance();
-      if (event.key === "ArrowLeft") step(-1);
-      if (event.key === "Escape") setRehearsal(null);
+      if (event.key === "ArrowRight") command("next");
+      if (event.key === "ArrowLeft") command("back");
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [rehearsal, togglePause, advance, step]);
+  }, [rehearsal, togglePause, advance, step, canPresent, state, command]);
 
   const accent = settings?.accent_color || "#c9a45f";
 
@@ -308,19 +352,24 @@ export default function ShowEngine({ bundle, settings, start }) {
   }
 
   return (
-    <LiveStage
-      bundle={bundle}
-      settings={settings}
-      state={state}
-      now={now}
-      offsetMs={offset.current}
-      presence={live.presence || null}
-      recentJoins={live.recentJoins || []}
-      votes={live.votes || 0}
-      voters={live.voters || 0}
-      votingClosesAt={live.votingClosesAt || 0}
-      withBackground
-    />
+    <div className="relative h-full w-full">
+      <LiveStage
+        bundle={bundle}
+        settings={settings}
+        state={state}
+        now={now}
+        offsetMs={offset.current}
+        presence={live.presence || null}
+        recentJoins={live.recentJoins || []}
+        votes={live.votes || 0}
+        voters={live.voters || 0}
+        votingClosesAt={live.votingClosesAt || 0}
+        withBackground
+      />
+      {canPresent ? (
+        <ProjectorControls state={state} busy={busy} accent={accent} onAction={command} />
+      ) : null}
+    </div>
   );
 }
 

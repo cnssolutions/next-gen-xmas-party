@@ -10,6 +10,7 @@ const GOLD = "bg-[#c9a45f] text-[#12241b] hover:brightness-105";
 export default function HostRemote({ state, busy, onAction }) {
   const live = state?.showKind === "live";
   const votingOpen = state?.votingStatus === "open";
+  const onResults = state?.phase === "results";
 
   return (
     <section className="mt-2 rounded-2xl border border-white/10 bg-white/[0.03] p-2">
@@ -71,6 +72,17 @@ export default function HostRemote({ state, busy, onAction }) {
             ? "Open pre-voting"
             : "Open voting"}
       </button>
+
+      {live && onResults ? (
+        <button
+          type="button"
+          onClick={() => onAction("reveal_winner")}
+          disabled={busy}
+          className={`${BTN} ${GOLD} mt-2 w-full`}
+        >
+          Reveal winner
+        </button>
+      ) : null}
 
       {live ? (
         <button
