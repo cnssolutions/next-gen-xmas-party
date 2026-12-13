@@ -48,6 +48,40 @@ export async function withRetry(call, attempts = 3, delay = 500) {
 }
 
 /**
+ * A retry bounded by the clock rather than by a count.
+ *
+ * A busy platform window can outlast three quick tries, and a host tap or a vote
+ * must not be lost because of it — but neither may the caller wait forever. The
+ * loop keeps the exact same request (same command id, same expected stage, same
+ * picks) on every attempt, always waits the time the server itself asked for, and
+ * stops early when the caller says the moment has passed. A refusal about who the
+ * caller is (401/403) is never retried, because trying again cannot fix it.
+ */
+export async function retryWithin(call, { budgetMs = 20000, base = 700, shouldStop } = {}) {
+  const deadline = Date.now() + Math.max(2000, Number(budgetMs) || 20000);
+  let last;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await call();
+    } catch (error) {
+      last = error;
+      const status = Number(error?.status);
+      if (status === 401 || status === 403) throw error;
+      if (shouldStop?.()) throw error;
+      const wait = waitFor(error, attempt, base);
+      // Never sleep past the budget: the failure is more useful now than later.
+      if (Date.now() + wait > deadline) throw error;
+      await new Promise((resolve) => {
+        setTimeout(resolve, wait);
+      });
+      if (shouldStop?.()) throw error;
+    }
+  }
+  // Unreachable, but keeps the intent obvious to a reader.
+  throw last;
+}
+
+/**
  * A join is retried until the room itself confirms it.
  *
  * The guest never presses Join twice: a busy write window, a coordinator deferral

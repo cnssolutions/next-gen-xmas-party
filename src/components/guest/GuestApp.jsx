@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import HeroMedia from "@/components/event/HeroMedia";
 import BallotFlow from "@/components/guest/BallotFlow";
@@ -7,7 +7,7 @@ import JoiningScreen from "@/components/guest/JoiningScreen";
 import LiveVote from "@/components/guest/LiveVote";
 import WaitingActions from "@/components/guest/WaitingActions";
 import useGuestSession from "@/hooks/useGuestSession";
-import { withRetry } from "@/lib/retry";
+import { retryWithin, withRetry } from "@/lib/retry";
 import { fontStack } from "@/lib/eventSettings";
 import { renameGuest, submitBallot } from "@/lib/show-fns";
 
@@ -25,22 +25,45 @@ export default function GuestApp({ settings, event = "live" }) {
   const renameFn = useServerFn(renameGuest);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  // The screen's newest context, so a retry can tell whether its question is still
+  // the one on air without waiting for a re-render.
+  const liveRef = useRef(context);
+  useEffect(() => {
+    liveRef.current = context;
+  }, [context]);
 
   const vote = async (nomineeId) => {
     const award = context?.currentAward;
     if (!award) return;
+    // The question stays votable on the server for its own window, so a tap keeps
+    // trying for as long as that window is open instead of giving up after three
+    // quick tries. Every attempt sends the identical pick, a vote for a question
+    // that has moved on is never sent again, and a real refusal is never retried.
+    const closesAt = Number(context?.votingClosesAt) || 0;
+    const budgetMs = closesAt
+      ? Math.min(25000, Math.max(6000, closesAt - Date.now() + 1500))
+      : 20000;
     setBusy(true);
     setNotice("");
     try {
-      const result = await withRetry(() =>
-        submitFn({
-          data: {
-            browser_key: key,
-            picks: [{ award_id: award.uid, nominee_id: nomineeId }],
-            run_id: context?.runId,
-            event,
+      const result = await retryWithin(
+        () =>
+          submitFn({
+            data: {
+              browser_key: key,
+              picks: [{ award_id: award.uid, nominee_id: nomineeId }],
+              run_id: context?.runId,
+              event,
+            },
+          }),
+        {
+          budgetMs,
+          base: 700,
+          shouldStop: () => {
+            const now = liveRef.current;
+            return !now || now.votingStatus !== "open" || now.currentAward?.uid !== award.uid;
           },
-        }),
+        },
       );
       if (!result.ok) {
         setNotice(
@@ -99,8 +122,9 @@ export default function GuestApp({ settings, event = "live" }) {
         award_id,
         nominee_id,
       }));
-      const result = await withRetry(() =>
-        submitFn({ data: { browser_key: key, picks, final: true, event } }),
+      const result = await retryWithin(
+        () => submitFn({ data: { browser_key: key, picks, final: true, event } }),
+        { budgetMs: 20000, base: 700 },
       );
       if (!result.ok) {
         setNotice(result.reason === "closed" ? "Pre-voting has closed." : "Nothing picked yet.");

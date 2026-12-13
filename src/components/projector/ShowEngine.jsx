@@ -12,6 +12,7 @@ import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { getShowState, hostAction } from "@/lib/show-fns";
 import { newCommandId, stageOf, toggleFullscreen } from "@/lib/presenter";
+import { retryWithin } from "@/lib/retry";
 import { phaseElapsedMs, showLineup, toPublicState } from "@/lib/showState";
 import { REVEAL_FILL_MS } from "@/lib/reveal";
 
@@ -147,10 +148,13 @@ export default function ShowEngine({ bundle, settings, start }) {
       if (sending.current) return;
       sending.current = true;
       setBusy(action);
+      // Built once, outside the retry: every attempt at this tap is the same
+      // command, aimed at the same stage. The room applies it at most once and
+      // drops it if the show has already moved on, so a retried tap that arrives
+      // late can never move the ceremony twice.
+      const data = { action, value, command_id: newCommandId(), expect: stageOf(state) };
       try {
-        await act({
-          data: { action, value, command_id: newCommandId(), expect: stageOf(state) },
-        });
+        await retryWithin(() => act({ data }), { budgetMs: 30000, base: 900 });
       } catch {
         // The screen keeps showing the room's own state; the next tap tries again.
       } finally {

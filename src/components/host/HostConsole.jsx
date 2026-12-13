@@ -10,7 +10,7 @@ import HostStats from "@/components/host/HostStats";
 import { newCommandId, stageOf } from "@/lib/presenter";
 import MasterMusicControl from "@/components/admin/MasterMusicControl";
 import { getEventSettings } from "@/lib/server-fns";
-import { failureText, withRetry } from "@/lib/retry";
+import { failureText, retryWithin, withRetry } from "@/lib/retry";
 import { phaseElapsedMs, toPublicState } from "@/lib/showState";
 import { phaseSeconds } from "@/lib/eventSettings";
 import { base44 } from "@/api/base44Client";
@@ -126,10 +126,16 @@ export default function HostConsole() {
         const commandId = newCommandId();
         const expect = stageOf(state);
         const destructive = ["restart", "clear_guests", "clear_event"].includes(action);
-        const result = await withRetry(() =>
-          act({
-            data: { action, value, command_id: commandId, expect, ...(destructive ? { confirm: "LIVE" } : {}) },
-          }),
+        // The same tap, the same id, the same expected stage: a throttled window
+        // or a dropped reply is ridden out instead of costing the command. The
+        // room applies it at most once, so a retry arriving after the first one
+        // landed answers with the current state instead of moving the show twice.
+        const result = await retryWithin(
+          () =>
+            act({
+              data: { action, value, command_id: commandId, expect, ...(destructive ? { confirm: "LIVE" } : {}) },
+            }),
+          { budgetMs: 30000, base: 900 },
         );
         if (result?.ok === false) {
           if (result.reason === "stale") {
